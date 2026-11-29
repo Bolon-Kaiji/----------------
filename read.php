@@ -328,6 +328,19 @@ if (!$cacheHit) {
                 $bodyHtml = injectBodyStartMarker($bodyHtml);
             }
         }
+        // এডিটরে ম্যানুয়ালি/কপি-পেস্টের মাধ্যমে যুক্ত স্থায়ী উপশিরোনাম ডিজাইন (data-mw-sub) সব অধ্যায়ে প্রয়োগ
+        if ($isHtml && strpos($bodyHtml, 'data-mw-sub=') !== false) {
+            $bodyHtml = preg_replace_callback('/<p\b([^>]*\bdata-mw-sub="[^"]*"[^>]*)>/iu', function ($m) {
+                $attrs = $m[1];
+                if (preg_match('/\bmw-sub-title\b/u', $attrs)) return $m[0];
+                if (preg_match('/\bclass="([^"]*)"/iu', $attrs)) {
+                    $attrs = preg_replace('/\bclass="([^"]*)"/iu', 'class="$1 mw-sub-title"', $attrs, 1);
+                } else {
+                    $attrs .= ' class="mw-sub-title"';
+                }
+                return '<p' . $attrs . '>';
+            }, $bodyHtml);
+        }
     } else {
         // আংশিক আনলক — প্রথম অংশের পূর্বরূপ
         $isHtml = false;
@@ -1473,6 +1486,21 @@ function extractBookNotes($plain, $book = []) {
             color: #fff;
             border-color: var(--accent);
         }
+        .mw-tb-btn.is-copy-armed {
+            background: color-mix(in srgb, #ec4899 16%, #fff);
+            color: #be185d;
+            border-color: #ec4899;
+            box-shadow: 0 0 0 2px color-mix(in srgb, #ec4899 20%, transparent);
+        }
+        .mw-tb-btn:disabled {
+            opacity: .42;
+            cursor: not-allowed;
+        }
+        .mw-tb-btn-text {
+            font-size: 13.5px;
+            font-weight: 600;
+            white-space: nowrap;
+        }
         .mw-tb-select {
             height: 38px;
             padding: 0 9px;
@@ -1971,6 +1999,65 @@ function extractBookNotes($plain, $book = []) {
         body.mw-public.mw-theme-dark .mw-body p.mw-sub-title span.mw-sub-en,
         body.mw-public.mw-theme-dark .mw-body p.mw-sub-title span.mw-sub-en * {
             color: #f472b6 !important;
+        }
+        /* পছন্দের উপশিরোনাম ডিজাইন ভ্যারিয়েন্ট */
+        .mw-body p.mw-sub-title[data-mw-sub="teal"] {
+            color: #0f766e;
+            border-color: color-mix(in srgb, #0d9488 28%, var(--wp-border-soft));
+            border-left-color: #0d9488;
+            border-right-color: #0284c7;
+            background: linear-gradient(135deg, rgba(13, 148, 136, .12) 0%, rgba(2, 132, 199, .09) 55%, rgba(16, 185, 129, .10) 100%);
+        }
+        .mw-body p.mw-sub-title[data-mw-sub="gold"] {
+            color: #92400e;
+            border-color: rgba(217, 119, 6, .30);
+            border-left-color: #d97706;
+            border-right-color: #b45309;
+            background: linear-gradient(135deg, rgba(245, 158, 11, .16) 0%, rgba(251, 191, 36, .10) 55%, rgba(234, 88, 12, .10) 100%);
+        }
+        .mw-body p.mw-sub-title[data-mw-sub="purple"] {
+            color: #6d28d9;
+            border-color: rgba(124, 58, 237, .28);
+            border-left-color: #7c3aed;
+            border-right-color: #db2777;
+            background: linear-gradient(135deg, rgba(124, 58, 237, .13) 0%, rgba(219, 39, 119, .09) 55%, rgba(168, 85, 247, .12) 100%);
+        }
+        .mw-body p.mw-sub-title[data-mw-sub="banner"] {
+            color: #ffffff !important;
+            border: none;
+            border-left: 6px solid #f59e0b;
+            border-right: 6px solid #ec4899;
+            background: linear-gradient(135deg, var(--accent) 0%, #6366f1 52%, #db2777 100%);
+            box-shadow: 0 6px 18px color-mix(in srgb, var(--accent) 28%, rgba(15, 23, 42, .16));
+        }
+        .mw-body p.mw-sub-title[data-mw-sub="banner"] span.mw-sub-en,
+        .mw-body p.mw-sub-title[data-mw-sub="banner"] span.mw-sub-en * {
+            color: #fde68a !important;
+        }
+        .mw-body p.mw-sub-title[data-mw-sub="classic"] {
+            color: var(--wp-ink);
+            border: none;
+            border-top: 2px solid var(--accent);
+            border-bottom: 2px solid var(--accent);
+            border-radius: 2px;
+            background: color-mix(in srgb, var(--accent) 5%, var(--wp-bg));
+            box-shadow: none;
+        }
+        body.mw-public.mw-theme-dark .mw-body p.mw-sub-title[data-mw-sub="teal"] {
+            color: #5eead4;
+            background: linear-gradient(135deg, rgba(13, 148, 136, .22) 0%, rgba(2, 132, 199, .18) 100%);
+        }
+        body.mw-public.mw-theme-dark .mw-body p.mw-sub-title[data-mw-sub="gold"] {
+            color: #fcd34d;
+            background: linear-gradient(135deg, rgba(217, 119, 6, .24) 0%, rgba(180, 83, 9, .18) 100%);
+        }
+        body.mw-public.mw-theme-dark .mw-body p.mw-sub-title[data-mw-sub="purple"] {
+            color: #c4b5fd;
+            background: linear-gradient(135deg, rgba(124, 58, 237, .24) 0%, rgba(219, 39, 119, .18) 100%);
+        }
+        body.mw-public.mw-theme-dark .mw-body p.mw-sub-title[data-mw-sub="classic"] {
+            color: #f1f5f9;
+            background: rgba(148, 163, 184, .08);
         }
         .mw-body h3 { font-size: 1.22rem; }
         .mw-body p { margin: 0 0 .5rem; line-height: 1.6; scroll-margin-top: calc(var(--mw-topbar-h, 96px) + 16px); text-align: justify; }
@@ -2588,6 +2675,25 @@ function extractBookNotes($plain, $book = []) {
             <button type="button" class="mw-tb-btn" onmousedown="event.preventDefault()" onclick="insertEdTable()" title="টেবিল যুক্ত করুন">⊞</button>
             <button type="button" class="mw-tb-btn" onmousedown="event.preventDefault()" onclick="execEd('insertHorizontalRule')" title="অনুভূমিক রেখা">―</button>
             <button type="button" class="mw-tb-btn" onmousedown="event.preventDefault()" onclick="execEd('removeFormat')" title="ফরম্যাটিং মুছুন">🧹</button>
+        </div>
+        <span class="mw-tb-sep"></span>
+
+        <div class="mw-tb-group">
+            <button type="button" class="mw-tb-btn" id="edCopyDesignBtn" onmousedown="event.preventDefault()" onclick="copyEdDesign()" title="সিলেক্ট করা লেখার ডিজাইন কপি করুন (রঙ, সাইজ বা উপশিরোনাম ডিজাইন)">🖌️ <span class="mw-tb-btn-text">ডিজাইন কপি</span></button>
+            <button type="button" class="mw-tb-btn" id="edPasteDesignBtn" onmousedown="event.preventDefault()" onclick="pasteEdDesign()" title="কপি করা ডিজাইন সিলেক্ট করা লেখায় বসান" disabled>🎨 <span class="mw-tb-btn-text">ডিজাইন পেস্ট</span></button>
+            <button type="button" class="mw-tb-btn" id="edDeleteDesignBtn" onmousedown="event.preventDefault()" onclick="deleteEdDesign()" title="সিলেক্ট করা লেখার অপ্রয়োজনীয় ডিজাইন ডিলিট করে প্লেন (আপলোডের মতো সাধারণ) করুন">🗑️ <span class="mw-tb-btn-text">ডিজাইন ডিলিট</span></button>
+            <button type="button" class="mw-tb-btn" id="edUndoDesignBtn" onmousedown="event.preventDefault()" onclick="undoEdDesign()" title="ডিজাইন পূর্বাবস্থায় ফেরান" disabled>↶ <span class="mw-tb-btn-text">ডিজাইন আনডো</span></button>
+            <button type="button" class="mw-tb-btn" id="edRedoDesignBtn" onmousedown="event.preventDefault()" onclick="redoEdDesign()" title="ডিজাইন পুনরায় প্রয়োগ করুন" disabled>↷ <span class="mw-tb-btn-text">ডিজাইন রিডো</span></button>
+            <select class="mw-tb-select" id="edDesignPreset" onchange="applyDesignPreset(this.value)" title="পছন্দের উপশিরোনাম ডিজাইন সরাসরি প্রয়োগ করুন">
+                <option value="">✨ পছন্দের ডিজাইন...</option>
+                <option value="1">মূল রঙিন উপশিরোনাম</option>
+                <option value="teal">নীল-সবুজ নান্দনিক</option>
+                <option value="gold">রাজকীয় সোনালি</option>
+                <option value="purple">বেগুনি-গোলাপি</option>
+                <option value="banner">গাঢ় ব্যানার</option>
+                <option value="classic">ক্লাসিক বর্ডার</option>
+                <option value="none">সাধারণ লেখা (ডিজাইন সরান)</option>
+            </select>
         </div>
     </div>
     <?php endif; ?>
@@ -5255,6 +5361,400 @@ function insertEdTable() {
     document.execCommand('insertHTML', false, html);
     window._mwDirty = true;
     saveEditorSelection();
+}
+
+/* ---------- ডিজাইন কপি-পেস্ট (Format Painter) ও পছন্দের উপশিরোনাম ডিজাইন ---------- */
+window._copiedEdDesign = null;
+var _designUndoStack = [];
+var _designRedoStack = [];
+
+function updateDesignHistoryButtons() {
+    var uBtn = document.getElementById('edUndoDesignBtn');
+    var rBtn = document.getElementById('edRedoDesignBtn');
+    if (uBtn) uBtn.disabled = (_designUndoStack.length === 0);
+    if (rBtn) rBtn.disabled = (_designRedoStack.length === 0);
+}
+
+function captureBlockSnapshots(blocks) {
+    var items = [];
+    if (!blocks || !blocks.length) return items;
+    blocks.forEach(function (blk) {
+        if (!blk || !blk.parentNode) return;
+        var idx = Array.prototype.indexOf.call(blk.parentNode.children, blk);
+        if (idx >= 0) {
+            items.push({
+                parent: blk.parentNode,
+                index: idx,
+                beforeHtml: blk.outerHTML,
+                afterHtml: blk.outerHTML
+            });
+        }
+    });
+    return items;
+}
+
+function commitDesignHistory(items) {
+    if (!items || !items.length) return;
+    var changed = false;
+    items.forEach(function (it) {
+        if (it.parent && it.parent.children[it.index]) {
+            it.afterHtml = it.parent.children[it.index].outerHTML;
+            if (it.afterHtml !== it.beforeHtml) changed = true;
+        }
+    });
+    if (!changed) return;
+    _designUndoStack.push(items);
+    if (_designUndoStack.length > 30) _designUndoStack.shift();
+    _designRedoStack = [];
+    updateDesignHistoryButtons();
+}
+
+function applyDesignSnapshot(items, useAfter) {
+    if (!items || !items.length) return;
+    var lastEl = null;
+    for (var i = items.length - 1; i >= 0; i--) {
+        var it = items[i];
+        var html = useAfter ? it.afterHtml : it.beforeHtml;
+        if (!it.parent || !it.parent.isConnected) continue;
+        var target = it.parent.children[it.index];
+        if (!target) continue;
+        var tmp = document.createElement('div');
+        tmp.innerHTML = html;
+        var newEl = tmp.firstElementChild;
+        if (newEl) {
+            it.parent.replaceChild(newEl, target);
+            lastEl = newEl;
+        }
+    }
+    if (lastEl) {
+        try {
+            var r = document.createRange();
+            r.selectNodeContents(lastEl);
+            var sel = window.getSelection();
+            if (sel) {
+                sel.removeAllRanges();
+                sel.addRange(r);
+            }
+        } catch (e) {}
+    }
+    window._mwDirty = true;
+    saveEditorSelection();
+    updateToolbarState();
+    if (typeof precomputeTocTargets === 'function') precomputeTocTargets();
+}
+
+function undoEdDesign() {
+    if (!_designUndoStack.length) return;
+    if (!ensureEditMode()) return;
+    var items = _designUndoStack.pop();
+    applyDesignSnapshot(items, false);
+    _designRedoStack.push(items);
+    updateDesignHistoryButtons();
+    if (window.showToast) window.showToast('ডিজাইন পূর্বাবস্থায় ফেরানো হয়েছে');
+}
+
+function redoEdDesign() {
+    if (!_designRedoStack.length) return;
+    if (!ensureEditMode()) return;
+    var items = _designRedoStack.pop();
+    applyDesignSnapshot(items, true);
+    _designUndoStack.push(items);
+    updateDesignHistoryButtons();
+    if (window.showToast) window.showToast('ডিজাইন পুনরায় বসানো হয়েছে');
+}
+
+function findClosestEditorBlock(node, bodyEl) {
+    var cur = node && node.nodeType === 3 ? node.parentNode : node;
+    while (cur && cur !== bodyEl) {
+        if (cur.nodeType === 1 && /^(P|H1|H2|H3|H4|BLOCKQUOTE|PRE)$/i.test(cur.tagName)) {
+            return cur;
+        }
+        cur = cur.parentNode;
+    }
+    return null;
+}
+
+function getSelectedEditorBlocks(bodyEl, range) {
+    var blocks = [];
+    if (!bodyEl || !range) return blocks;
+    var candidates = bodyEl.querySelectorAll('p, h1, h2, h3, h4, blockquote, pre');
+    for (var i = 0; i < candidates.length; i++) {
+        var el = candidates[i];
+        try {
+            if (range.intersectsNode(el)) {
+                blocks.push(el);
+            }
+        } catch (e) {}
+    }
+    if (!blocks.length) {
+        var b = findClosestEditorBlock(range.startContainer, bodyEl);
+        if (b) blocks.push(b);
+    }
+    return blocks;
+}
+
+function applySubTitleToBlocks(blocks, variant) {
+    if (!blocks || !blocks.length) return;
+    blocks.forEach(function (blk) {
+        var target = blk;
+        if (!/^P$/i.test(blk.tagName)) {
+            var p = document.createElement('p');
+            for (var i = 0; i < blk.attributes.length; i++) {
+                var a = blk.attributes[i];
+                p.setAttribute(a.name, a.value);
+            }
+            while (blk.firstChild) p.appendChild(blk.firstChild);
+            blk.parentNode.replaceChild(p, blk);
+            target = p;
+        }
+        if (variant === 'none' || !variant) {
+            target.removeAttribute('data-mw-sub');
+            target.classList.remove('mw-sub-title');
+        } else {
+            target.setAttribute('data-mw-sub', String(variant));
+            target.classList.add('mw-sub-title');
+        }
+    });
+}
+
+function copyEdDesign() {
+    var bodyEl = document.getElementById('editableContent');
+    if (!bodyEl) return;
+    var sel = window.getSelection();
+    var range = (sel && sel.rangeCount > 0 && isNodeInEditor(sel.anchorNode))
+        ? sel.getRangeAt(0)
+        : _savedEdRange;
+    if (!range) {
+        if (window.showToast) window.showToast('প্রথমে যেকোনো লেখা সিলেক্ট করুন বা কার্সর রাখুন');
+        return;
+    }
+    var anchor = range.startContainer;
+    var el = anchor && anchor.nodeType === 3 ? anchor.parentNode : anchor;
+    var blk = findClosestEditorBlock(el, bodyEl);
+    var isSubTitle = !!(blk && (blk.classList.contains('mw-sub-title') || blk.hasAttribute('data-mw-sub')));
+    var subVariant = blk ? (blk.getAttribute('data-mw-sub') || (isSubTitle ? '1' : '')) : '';
+
+    var cs = (el && el.nodeType === 1) ? window.getComputedStyle(el) : null;
+    var bg = cs ? cs.backgroundColor : '';
+    if (bg === 'rgba(0, 0, 0, 0)' || bg === 'transparent') bg = '';
+    var td = cs ? (cs.textDecorationLine || cs.textDecoration || '') : '';
+    var fw = cs ? cs.fontWeight : '';
+    var isBold = (fw === 'bold' || fw === 'bolder' || parseInt(fw, 10) >= 600);
+
+    var blockCss = {};
+    if (blk && !isSubTitle) {
+        ['textAlign', 'background', 'backgroundColor', 'border', 'borderLeft', 'borderRight', 'borderTop', 'borderBottom', 'borderRadius', 'padding', 'boxShadow'].forEach(function (prop) {
+            if (blk.style && blk.style[prop]) blockCss[prop] = blk.style[prop];
+        });
+    }
+
+    window._copiedEdDesign = {
+        isSubTitle: isSubTitle,
+        subVariant: subVariant,
+        blockTag: blk ? blk.tagName.toLowerCase() : 'p',
+        blockCss: blockCss,
+        color: cs ? cs.color : '',
+        backgroundColor: bg,
+        fontSize: cs ? Math.round(parseFloat(cs.fontSize) || 0) : 0,
+        bold: isBold,
+        italic: cs ? cs.fontStyle === 'italic' : false,
+        underline: td.indexOf('underline') !== -1,
+        strikeThrough: td.indexOf('line-through') !== -1
+    };
+
+    var copyBtn = document.getElementById('edCopyDesignBtn');
+    var pasteBtn = document.getElementById('edPasteDesignBtn');
+    if (copyBtn) copyBtn.classList.add('is-copy-armed');
+    if (pasteBtn) pasteBtn.disabled = false;
+
+    if (window.showToast) {
+        window.showToast(isSubTitle
+            ? 'উপশিরোনাম ডিজাইন কপি হয়েছে — এবার বাদ পড়া লেখা সিলেক্ট করে "ডিজাইন পেস্ট" চাপুন'
+            : 'ডিজাইন কপি হয়েছে — এবার লেখা সিলেক্ট করে "ডিজাইন পেস্ট" চাপুন');
+    }
+}
+
+function pasteEdDesign() {
+    var d = window._copiedEdDesign;
+    if (!d) {
+        if (window.showToast) window.showToast('আগে কোনো লেখার ডিজাইন কপি করুন');
+        return;
+    }
+    if (!ensureEditMode()) return;
+    var bodyEl = document.getElementById('editableContent');
+    var sel = window.getSelection();
+    if (!bodyEl || !sel || sel.rangeCount === 0) return;
+    var range = sel.getRangeAt(0);
+    var blocks = getSelectedEditorBlocks(bodyEl, range);
+    var histItems = captureBlockSnapshots(blocks);
+
+    if (d.isSubTitle) {
+        applySubTitleToBlocks(blocks, d.subVariant || '1');
+        commitDesignHistory(histItems);
+        window._mwDirty = true;
+        saveEditorSelection();
+        updateToolbarState();
+        if (typeof precomputeTocTargets === 'function') precomputeTocTargets();
+        if (window.showToast) window.showToast('উপশিরোনামের নান্দনিক ডিজাইন বসানো হয়েছে');
+        return;
+    }
+
+    // সাধারণ/কাস্টম ডিজাইন পেস্ট: ব্লক স্টাইল (যদি থাকে) ও ইনলাইন ফরম্যাটিং প্রয়োগ
+    if (blocks.length) {
+        var hasBlockCss = Object.keys(d.blockCss || {}).length > 0;
+        if (hasBlockCss || (d.blockTag && /^h[1-4]|blockquote$/i.test(d.blockTag))) {
+            applySubTitleToBlocks(blocks, 'none');
+            if (d.blockTag && /^h[1-4]|blockquote|p$/i.test(d.blockTag)) {
+                document.execCommand('formatBlock', false, '<' + d.blockTag + '>');
+                blocks = getSelectedEditorBlocks(bodyEl, window.getSelection().getRangeAt(0));
+            }
+            blocks.forEach(function (blk) {
+                Object.keys(d.blockCss || {}).forEach(function (prop) {
+                    blk.style[prop] = d.blockCss[prop];
+                });
+            });
+        }
+    }
+
+    if (!range.collapsed) {
+        document.execCommand('styleWithCSS', false, true);
+        if (d.color) document.execCommand('foreColor', false, d.color);
+        if (d.backgroundColor) {
+            if (!document.execCommand('hiliteColor', false, d.backgroundColor)) {
+                document.execCommand('backColor', false, d.backgroundColor);
+            }
+        }
+        if (!!document.queryCommandState('bold') !== !!d.bold) document.execCommand('bold', false, null);
+        if (!!document.queryCommandState('italic') !== !!d.italic) document.execCommand('italic', false, null);
+        if (!!document.queryCommandState('underline') !== !!d.underline) document.execCommand('underline', false, null);
+        if (!!document.queryCommandState('strikeThrough') !== !!d.strikeThrough) document.execCommand('strikeThrough', false, null);
+        if (d.fontSize >= 10 && d.fontSize <= 72) {
+            applyFontSize(d.fontSize);
+        }
+    } else if (blocks.length) {
+        blocks.forEach(function (blk) {
+            if (d.color) blk.style.color = d.color;
+            if (d.backgroundColor) blk.style.backgroundColor = d.backgroundColor;
+            if (d.fontSize >= 10 && d.fontSize <= 72) blk.style.fontSize = d.fontSize + 'px';
+            blk.style.fontWeight = d.bold ? '700' : '';
+            blk.style.fontStyle = d.italic ? 'italic' : '';
+        });
+    }
+
+    commitDesignHistory(histItems);
+    window._mwDirty = true;
+    saveEditorSelection();
+    updateToolbarState();
+    if (window.showToast) window.showToast('কপি করা ডিজাইন বসানো হয়েছে');
+}
+
+function applyDesignPreset(preset) {
+    var selEl = document.getElementById('edDesignPreset');
+    if (!preset) return;
+    if (selEl) selEl.value = '';
+    if (!ensureEditMode()) return;
+    var bodyEl = document.getElementById('editableContent');
+    var sel = window.getSelection();
+    if (!bodyEl || !sel || sel.rangeCount === 0) {
+        if (window.showToast) window.showToast('প্রথমে কোনো উপশিরোনাম বা অনুচ্ছেদ সিলেক্ট করুন');
+        return;
+    }
+    var blocks = getSelectedEditorBlocks(bodyEl, sel.getRangeAt(0));
+    if (!blocks.length) {
+        if (window.showToast) window.showToast('কোনো অনুচ্ছেদ খুঁজে পাওয়া যায়নি');
+        return;
+    }
+    var histItems = captureBlockSnapshots(blocks);
+    applySubTitleToBlocks(blocks, preset);
+    commitDesignHistory(histItems);
+    window._mwDirty = true;
+    saveEditorSelection();
+    updateToolbarState();
+    if (typeof precomputeTocTargets === 'function') precomputeTocTargets();
+    if (window.showToast) {
+        window.showToast(preset === 'none' ? 'উপশিরোনাম ডিজাইন সরানো হয়েছে' : 'পছন্দের উপশিরোনাম ডিজাইন বসানো হয়েছে');
+    }
+}
+
+function deleteEdDesign() {
+    if (!ensureEditMode()) return;
+    var bodyEl = document.getElementById('editableContent');
+    if (!bodyEl) return;
+    var sel = window.getSelection();
+    var range = (sel && sel.rangeCount > 0 && isNodeInEditor(sel.anchorNode))
+        ? sel.getRangeAt(0)
+        : _savedEdRange;
+    if (!range) {
+        if (window.showToast) window.showToast('প্রথমে যে লেখার ডিজাইন ডিলিট করতে চান তা সিলেক্ট করুন বা কার্সর রাখুন');
+        return;
+    }
+    var blocks = getSelectedEditorBlocks(bodyEl, range);
+    if (!blocks.length) {
+        if (window.showToast) window.showToast('কোনো অনুচ্ছেদ খুঁজে পাওয়া যায়নি');
+        return;
+    }
+
+    var histItems = captureBlockSnapshots(blocks);
+    var cleanedBlocks = [];
+
+    blocks.forEach(function (blk) {
+        var target = blk;
+        if (!/^P$/i.test(blk.tagName)) {
+            var p = document.createElement('p');
+            if (blk.hasAttribute('id') && /^toc-/.test(blk.getAttribute('id'))) {
+                p.setAttribute('id', blk.getAttribute('id'));
+            }
+            while (blk.firstChild) p.appendChild(blk.firstChild);
+            blk.parentNode.replaceChild(p, blk);
+            target = p;
+        } else {
+            target.removeAttribute('data-mw-sub');
+            target.removeAttribute('style');
+            target.removeAttribute('align');
+            target.removeAttribute('bgcolor');
+            target.removeAttribute('color');
+            target.classList.remove('mw-sub-title');
+            if (!target.className || !target.className.trim()) {
+                target.removeAttribute('class');
+            }
+        }
+
+        var inlineEls = Array.prototype.slice.call(
+            target.querySelectorAll('span, font, b, strong, i, em, u, s, strike, del, ins, mark, big, small, sub, sup')
+        ).reverse();
+        inlineEls.forEach(function (el) {
+            if (!el.parentNode) return;
+            if (el.tagName === 'SPAN' && el.hasAttribute('id') && /^toc-/.test(el.getAttribute('id'))) {
+                el.removeAttribute('style');
+                el.removeAttribute('class');
+                return;
+            }
+            while (el.firstChild) {
+                el.parentNode.insertBefore(el.firstChild, el);
+            }
+            el.parentNode.removeChild(el);
+        });
+
+        target.normalize();
+        cleanedBlocks.push(target);
+    });
+
+    if (cleanedBlocks.length && sel) {
+        try {
+            var newRange = document.createRange();
+            newRange.setStartBefore(cleanedBlocks[0]);
+            newRange.setEndAfter(cleanedBlocks[cleanedBlocks.length - 1]);
+            sel.removeAllRanges();
+            sel.addRange(newRange);
+        } catch (e) {}
+    }
+
+    commitDesignHistory(histItems);
+    window._mwDirty = true;
+    saveEditorSelection();
+    updateToolbarState();
+    if (typeof precomputeTocTargets === 'function') precomputeTocTargets();
+    if (window.showToast) window.showToast('অপ্রয়োজনীয় ডিজাইন ডিলিট করে লেখাটি সাধারণ (প্লেন) করা হয়েছে');
 }
 
 function updateToolbarState() {
