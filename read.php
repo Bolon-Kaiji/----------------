@@ -185,6 +185,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $isAdminUser) {
         }
         $chapters[$chapIdx]['plain'] = $newPlain;
         saveChapters($id, $chapters);
+        if ($chapIdx === 0 && isset($books[$id])) {
+            $books[$id]['colophon'] = extractColophonFromText($newPlain, $books[$id]['colophon'] ?? [], $books[$id]);
+            saveBooks($books);
+        }
 
         $toPublic = (($_POST['redirect_public'] ?? '') === '1') || $isPublicView;
         $redirectUrl = '?id=' . urlencode($id) . '&paper=' . urlencode($paperIdx) . '&chap=' . $chapIdx . ($toPublic ? '&view=public' : '') . '&saved=1';
@@ -219,7 +223,7 @@ $srcChapFile = storeChaptersFile($id);
 $srcMtime = file_exists($srcChapFile) ? (int)filemtime($srcChapFile) : 0;
 $srcSize = file_exists($srcChapFile) ? (int)filesize($srcChapFile) : 0;
 $refsHash = md5(json_encode($book['references'] ?? [], JSON_UNESCAPED_UNICODE));
-$renderCacheVer = 1;
+$renderCacheVer = 3;
 $cacheMetaFile = BOOKS_DATA_DIR . '/' . $safeId . '_render_c' . $chapIdx . '_f1.meta.json';
 $cacheBodyFile = BOOKS_DATA_DIR . '/' . $safeId . '_render_c' . $chapIdx . '_f1.body.html';
 
@@ -337,6 +341,15 @@ if (!$cacheHit) {
     }
     $bookNotes = extractBookNotes($fullAccess ? $plainFull : $bodyHtml, $book);
 
+    if ($fullAccess && $chapIdx === 0 && $plain0 !== '' && isset($books[$id])) {
+        $freshCol = extractColophonFromText($plain0, $books[$id]['colophon'] ?? [], $books[$id]);
+        if ($freshCol !== ($books[$id]['colophon'] ?? [])) {
+            $books[$id]['colophon'] = $freshCol;
+            $book['colophon'] = $freshCol;
+            saveBooks($books);
+        }
+    }
+
     if ($fullAccess) {
         storeInit();
         $chapterTitles = [];
@@ -411,20 +424,8 @@ function htmlToPlainText($html) {
 // প্লেইন টেক্সট থেকে #-যুক্ত সূচিপত্র ব্লক আলাদা করা
 function extractTocBlock($plain) {
     $lines = preg_split('/\r\n|\r|\n/', (string)$plain);
-    $n = count($lines);
-    $first = -1; $last = -1;
-    for ($i = 0; $i < $n; $i++) {
-        if (strpos($lines[$i], '#') !== false) {
-            if ($first === -1) $first = $i;
-            $last = $i;
-        }
-    }
-    if ($first === -1 || ($last - $first) < 3) return '';
-    $start = $first;
-    if ($start - 1 >= 0) {
-        $h = trim($lines[$start - 1]);
-        if ($h !== '' && strpos($h, '#') === false && mb_strlen($h) <= 40) $start--;
-    }
+    list($start, $last) = findTocLineRange($lines);
+    if ($start === -1 || $last < $start) return '';
     return implode("\n", array_slice($lines, $start, $last - $start + 1));
 }
 
@@ -434,7 +435,7 @@ function injectTocBlockIntoPlain($plain, $tocBlock) {
     $lines = preg_split('/\r\n|\r|\n/', (string)$plain);
     $insertAt = -1;
     foreach ($lines as $i => $l) {
-        if (mb_strpos($l, 'সূচিপত্র') !== false) {
+        if (preg_match('/সূচ[িী]পত্র/u', $l)) {
             $insertAt = $i;
             break;
         }
@@ -450,40 +451,78 @@ function injectTocBlockIntoPlain($plain, $tocBlock) {
 function parseBookToc($content) {
     $lines = preg_split('/\r\n|\r|\n/', (string)$content);
     $n = count($lines);
-    $first = -1; $last = -1;
-    for ($i = 0; $i < $n; $i++) {
-        if (strpos($lines[$i], '#') !== false) {
-            if ($first === -1) $first = $i;
-            $last = $i;
+    list($start, $last) = findTocLineRange($lines);
+
+    // #-যুক্ত সূচিপত্র থাকলে তা পার্স করা
+    if ($start !== -1 && $last >= $start) {
+        $chapters = [];
+        $curIdx = -1;
+        $justStartedChapter = false;
+        for ($i = $start; $i <= $last; $i++) {
+            $t = trim($lines[$i]);
+            if ($t === '') continue;
+            if (preg_match('/সূচ[িী]পত্র/u', $t) || mb_strpos($t, 'Contents') !== false) continue;
+            $hasHash = strpos($t, '#') !== false;
+            $isChapter = false;
+            if (!$hasHash && mb_strlen($t) <= 45 && (
+                preg_match('/^\S+\s*অধ্যা(?:\x{09DF}|\x{09AF}\x{09BC})(?:\s*[:ঃ\-–].*)?$/u', $t)
+                || preg_match('/^অধ্যা(?:\x{09DF}|\x{09AF}\x{09BC})\s*[-–ঃ:\s]*[০-৯0-9]+/u', $t)
+                || preg_match('/^Chapter\s+[0-9IVXLC]+/i', $t)
+            )) {
+                $isChapter = true;
+            } elseif (!$hasHash && !$justStartedChapter && mb_strpos($t, '(') === false && mb_strlen($t) <= 30) {
+                $j = $i + 1;
+                while ($j <= $last && trim($lines[$j]) === '') $j++;
+                if ($j <= $last && strpos($lines[$j], '#') !== false) $isChapter = true;
+            }
+            if ($isChapter) {
+                $chapters[] = ['title' => $t, 'subs' => []];
+                $curIdx = count($chapters) - 1;
+                $justStartedChapter = true;
+                continue;
+            }
+            if ($curIdx >= 0) {
+                $sub = trim(preg_replace('/\s*#\s*\S+\s*$/u', '', $t));
+                if ($sub !== '') {
+                    $chapters[$curIdx]['subs'][] = $sub;
+                    if ($hasHash) $justStartedChapter = false;
+                }
+            }
+        }
+        if (!empty($chapters)) return $chapters;
+    }
+
+    // ফলব্যাক: #-চিহ্ন না থাকলেও "সূচিপত্র" / "সূচীপত্র" ব্লকের অধ্যায় ও উপশিরোনাম ধরা
+    $suchiIdx = -1;
+    $scanLimit = min($n, 500);
+    for ($i = 0; $i < $scanLimit; $i++) {
+        if (preg_match('/সূচ[িী]পত্র/u', trim($lines[$i]))) {
+            $suchiIdx = $i;
+            break;
         }
     }
-    if ($first === -1 || ($last - $first) < 3) return [];
-    $start = $first;
-    if ($start - 1 >= 0) {
-        $h = trim($lines[$start - 1]);
-        if ($h !== '' && strpos($h, '#') === false && mb_strlen($h) <= 40) $start--;
-    }
+    if ($suchiIdx === -1) return [];
+
     $chapters = [];
     $curIdx = -1;
-    for ($i = $start; $i <= $last; $i++) {
+    $endScan = min($n, $suchiIdx + 160);
+    for ($i = $suchiIdx + 1; $i < $endScan; $i++) {
         $t = trim($lines[$i]);
         if ($t === '') continue;
-        if (mb_strpos($t, 'Contents') !== false) continue;
-        $hasHash = strpos($t, '#') !== false;
-        $isChapter = false;
-        if (!$hasHash && mb_strpos($t, '(') === false && mb_strlen($t) <= 30) {
-            $j = $i + 1;
-            while ($j <= $last && trim($lines[$j]) === '') $j++;
-            if ($j <= $last && strpos($lines[$j], '#') !== false) $isChapter = true;
-        }
-        if (!$hasHash && mb_strlen($t) <= 40 && preg_match('/^\S+\s*অধ্যা(?:\x{09DF}|\x{09AF}\x{09BC})$/u', $t)) $isChapter = true;
-        if ($isChapter) {
+        if (preg_match('/^\(?\s*Contents\s*\)?$/i', $t)) continue;
+        // বড় গদ্য অনুচ্ছেদ এলে সূচিপত্র শেষ বলে ধরা
+        if (!empty($chapters) && mb_strlen($t) > 120 && mb_strpos($t, '।') !== false) break;
+
+        $isChapter = preg_match('/^\S+\s*অধ্যা(?:\x{09DF}|\x{09AF}\x{09BC})(?:\s*[:ঃ\-–].*)?$/u', $t)
+            || preg_match('/^অধ্যা(?:\x{09DF}|\x{09AF}\x{09BC})\s*[-–ঃ:\s]*[০-৯0-9]+/u', $t)
+            || preg_match('/^Chapter\s+[0-9IVXLC]+/i', $t);
+        if ($isChapter && mb_strlen($t) <= 50) {
             $chapters[] = ['title' => $t, 'subs' => []];
             $curIdx = count($chapters) - 1;
             continue;
         }
-        if ($curIdx >= 0) {
-            $sub = trim(preg_replace('/\s*#\s*\S+\s*$/u', '', $t));
+        if ($curIdx >= 0 && mb_strlen($t) <= 100) {
+            $sub = trim(preg_replace('/[\s.\-–·…]+[০-৯0-9]+\s*$/u', '', $t));
             if ($sub !== '') $chapters[$curIdx]['subs'][] = $sub;
         }
     }
@@ -614,10 +653,10 @@ function decorateChapterHeadings($html, $toc, $appendixToc = []) {
     $html = (string)$html;
     if ($html === '' || empty($toc)) return $html;
 
-    // বইয়ের শুরুর বাণী/প্রচ্ছদ বাদ দিয়ে 'সূচিপত্র'-এর পর থেকে খোঁজা
+    // বইয়ের শুরুর বাণী/প্রচ্ছদ বাদ দিয়ে 'সূচিপত্র' / 'সূচীপত্র'-এর পর থেকে খোঁজা
     $scanFrom = 0;
-    $tocPos = strpos($html, 'সূচিপত্র');
-    if ($tocPos !== false) {
+    if (preg_match('/সূচ[িী]পত্র/u', $html, $tm, PREG_OFFSET_CAPTURE)) {
+        $tocPos = $tm[0][1];
         $endTocP = stripos($html, '</p>', $tocPos);
         if ($endTocP !== false) $scanFrom = $endTocP + 4;
     }
@@ -650,8 +689,19 @@ function decorateChapterHeadings($html, $toc, $appendixToc = []) {
     $cur = 0;
     foreach ($toc as $ci => $ch) {
         $subs = $ch['subs'] ?? [];
-        $anchor = !empty($subs) ? $subs[0] : $ch['title'];
-        $p = findTocPara($paras, $anchor, $cur, $nParas);
+        $p = -1;
+        if (!empty($subs)) {
+            $p = findTocPara($paras, $subs[0], $cur, $nParas);
+        }
+        if ($p < 0) {
+            $p = findTocPara($paras, $ch['title'], $cur, $nParas);
+        }
+        if ($p < 0 && count($subs) > 1) {
+            for ($si = 1; $si < min(count($subs), 6); $si++) {
+                $p = findTocPara($paras, $subs[$si], $cur, $nParas);
+                if ($p >= 0) break;
+            }
+        }
         $chapPos[$ci] = $p;
         if ($p >= 0) $cur = $p + 1;
     }
@@ -690,6 +740,21 @@ function decorateChapterHeadings($html, $toc, $appendixToc = []) {
         }
     }
 
+    // সূচিপত্রের বাইরে থাকা মাঝারি/কেন্দ্রিক মেইন উপশিরোনাম (যেমন বাংলা + (ইংরেজি)) চিহ্নিত করা
+    for ($pi = 0; $pi < $nParas - 1; $pi++) {
+        if (isset($markedParas[$pi])) continue;
+        if ($paras[$pi]['len'] > 120) continue;
+        $pStart = $paras[$pi]['off'];
+        $pTag = substr($html, $pStart, $paras[$pi]['tagEnd']);
+        if (stripos($pTag, 'text-align:center') === false && stripos($pTag, 'text-align: center') === false) continue;
+        $nextRaw = $paras[$pi + 1]['raw'];
+        if (preg_match('/^\([^)]*[A-Za-z]{2,}[^)]*\)$/u', $nextRaw)) {
+            $markedParas[$pi] = true;
+            $insertAt = $pStart + $paras[$pi]['tagEnd'] - 1;
+            $edits[] = ['off' => $insertAt, 'text' => ' class="mw-sub-title"'];
+        }
+    }
+
     // পরিশিষ্ট শিরোনামসমূহ চিহ্নিত করা
     if (!empty($appendixToc)) {
         $lastChapPos = 0;
@@ -715,6 +780,32 @@ function decorateChapterHeadings($html, $toc, $appendixToc = []) {
     foreach ($edits as $ed) {
         $html = substr($html, 0, $ed['off']) . $ed['text'] . substr($html, $ed['off']);
     }
+
+    // উপশিরোনামের ভেতরের শুরুর অতিরিক্ত <br> সরানো
+    $html = preg_replace_callback('/(<p\b[^>]*class="[^"]*\bmw-sub-title\b[^"]*"[^>]*>)(.*?)(<\/p>)/su', function ($mm) {
+        $inner = preg_replace('/^(?:\s*<span\b[^>]*>\s*<br\s*\/?>\s*<\/span>|\s*<br\s*\/?>)+/iu', '', $mm[2]);
+        return $mm[1] . $inner . $mm[3];
+    }, $html);
+
+    // উপশিরোনামের পরপর থাকা ইংরেজি প্যারাগ্রাফকে আলাদা প্যারা না রেখে <br> দিয়ে একই উপশিরোনামে একত্র করা
+    $html = preg_replace_callback('/(<p\b[^>]*class="[^"]*\bmw-sub-title\b[^"]*"[^>]*>)(.*?)<\/p>\s*<p\b([^>]*)>(.*?)<\/p>/su', function ($mm) {
+        $p1Open = $mm[1];
+        $p1Inner = $mm[2];
+        $p2Attrs = $mm[3];
+        $p2Inner = $mm[4];
+        $p2Text = trim(preg_replace('/\s+/u', ' ', html_entity_decode(strip_tags($p2Inner), ENT_QUOTES | ENT_HTML5, 'UTF-8')));
+        $isEnParen = (bool)preg_match('/^\([^)]*[A-Za-z]{2,}[^)]*\)$/u', $p2Text);
+        $isSecondSubEn = (strpos($p2Attrs, 'mw-sub-title') !== false) && (bool)preg_match('/^[A-Za-z(]/u', $p2Text) && !preg_match('/[\x{0980}-\x{09FF}]{2,}/u', preg_replace('/\([^)]*\)/u', '', $p2Text));
+        if (!$isEnParen && !$isSecondSubEn) {
+            return $mm[0];
+        }
+        $extraAnchor = '';
+        if (preg_match('/\bid="([^"]+)"/u', $p2Attrs, $idm)) {
+            $extraAnchor = '<span id="' . htmlspecialchars($idm[1], ENT_QUOTES, 'UTF-8') . '"></span>';
+        }
+        return $p1Open . $p1Inner . $extraAnchor . '<br><span class="mw-sub-en">' . $p2Inner . '</span></p>';
+    }, $html);
+
     return $html;
 }
 
@@ -1836,10 +1927,50 @@ function extractBookNotes($plain, $book = []) {
         }
         .mw-body h2.mw-chapter-title::before { content: "\2766"; display: block; font-size: 1.4rem; margin-bottom: .3rem; color: var(--accent); }
         .mw-body p.mw-sub-title {
-            font-size: 1.22rem; font-weight: 700; color: var(--accent);
-            margin: 1.5rem 0 .65rem; padding-bottom: .25rem;
-            border-bottom: 1px solid var(--wp-border-soft);
-            line-height: 1.35; scroll-margin-top: calc(var(--mw-topbar-h, 96px) + 16px);
+            font-size: calc(2.1rem - 4px) !important;
+            font-weight: 700;
+            color: var(--accent);
+            text-align: center !important;
+            margin: 1.8rem 0 .9rem !important;
+            padding: .65rem 1.2rem;
+            line-height: 1.24 !important;
+            border-radius: 10px;
+            border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--wp-border-soft));
+            border-left: 5px solid var(--accent);
+            border-right: 5px solid #ec4899;
+            background: linear-gradient(135deg,
+                color-mix(in srgb, var(--accent) 11%, var(--wp-bg)) 0%,
+                color-mix(in srgb, #ec4899 7%, var(--wp-bg)) 52%,
+                color-mix(in srgb, #f59e0b 9%, var(--wp-bg)) 100%);
+            box-shadow: 0 3px 12px color-mix(in srgb, var(--accent) 10%, rgba(15, 23, 42, .06));
+            scroll-margin-top: calc(var(--mw-topbar-h, 96px) + 16px);
+        }
+        .mw-body p.mw-sub-title span {
+            font-size: inherit !important;
+            color: inherit !important;
+            line-height: inherit !important;
+        }
+        .mw-body p.mw-sub-title span.mw-sub-en,
+        .mw-body p.mw-sub-title span.mw-sub-en * {
+            font-size: .68em !important;
+            font-weight: 600 !important;
+            font-style: italic;
+            color: #db2777 !important;
+            letter-spacing: .01em;
+        }
+        body.mw-public.mw-theme-dark .mw-body p.mw-sub-title {
+            background: linear-gradient(135deg,
+                color-mix(in srgb, var(--accent) 20%, #1e293b) 0%,
+                color-mix(in srgb, #ec4899 12%, #1e293b) 100%);
+            border-color: color-mix(in srgb, var(--accent) 40%, #334155);
+            border-left-color: var(--accent);
+            border-right-color: #f472b6;
+            color: color-mix(in srgb, var(--accent) 45%, #f8fafc);
+            box-shadow: 0 3px 14px rgba(0, 0, 0, .35);
+        }
+        body.mw-public.mw-theme-dark .mw-body p.mw-sub-title span.mw-sub-en,
+        body.mw-public.mw-theme-dark .mw-body p.mw-sub-title span.mw-sub-en * {
+            color: #f472b6 !important;
         }
         .mw-body h3 { font-size: 1.22rem; }
         .mw-body p { margin: 0 0 .5rem; line-height: 1.6; scroll-margin-top: calc(var(--mw-topbar-h, 96px) + 16px); text-align: justify; }
@@ -4777,9 +4908,9 @@ function precomputeTocTargets() {
     var idx = buildParaIndex();
     if (!idx || !idx.length) return;
 
-    // কনটেন্টের সূচনা: "সূচিপত্র" শিরোনামের পরের অনুচ্ছেদ থেকে
+    // কনটেন্টের সূচনা: "সূচিপত্র" / "সূচীপত্র" শিরোনামের পরের অনুচ্ছেদ থেকে
     var cs = 0;
-    for (var i = 0; i < idx.length; i++) if (idx[i].raw.indexOf('সূচিপত্র') !== -1) { cs = i + 1; break; }
+    for (var i = 0; i < idx.length; i++) if (idx[i].raw.indexOf('সূচিপত্র') !== -1 || idx[i].raw.indexOf('সূচীপত্র') !== -1) { cs = i + 1; break; }
 
     var chapLinks = links.filter(function (a) { return a.hasAttribute('data-firstsub'); });
 
@@ -5643,48 +5774,94 @@ document.addEventListener('DOMContentLoaded', function () {
                                 try { history.scrollRestoration = 'manual'; } catch (e) {}
                             }
                             var userInteracted = false;
-                            var markInteracted = function () { userInteracted = true; };
-                            window.addEventListener('wheel', markInteracted, { once: true, passive: true });
-                            window.addEventListener('touchstart', markInteracted, { once: true, passive: true });
+                            var restoreDeadline = Date.now() + 1500;
+                            var settleTimer = 0;
+                            var bodyRo = null;
+                            var stopRestoreSettle = function () {
+                                userInteracted = true;
+                                if (settleTimer) { clearTimeout(settleTimer); settleTimer = 0; }
+                                if (bodyRo) { try { bodyRo.disconnect(); } catch (e) {} bodyRo = null; }
+                            };
+                            window.addEventListener('wheel', stopRestoreSettle, { once: true, passive: true });
+                            window.addEventListener('touchstart', stopRestoreSettle, { once: true, passive: true });
+                            window.addEventListener('mousedown', stopRestoreSettle, { once: true, passive: true });
+                            window.addEventListener('keydown', stopRestoreSettle, { once: true });
+
+                            var withInstantScroll = function (fn) {
+                                var rootEl = document.documentElement;
+                                var prevBehavior = rootEl ? rootEl.style.scrollBehavior : '';
+                                if (rootEl) rootEl.style.scrollBehavior = 'auto';
+                                try {
+                                    return fn();
+                                } finally {
+                                    if (rootEl) rootEl.style.scrollBehavior = prevBehavior;
+                                }
+                            };
 
                             var alignSavedPosition = function () {
                                 if (userInteracted) return true;
-                                if (anchorEl) {
-                                    if (anchorEl.style) anchorEl.style.contentVisibility = 'visible';
-                                    var topClear = (typeof getTopToolbarClearance === 'function' ? getTopToolbarClearance() : 80) + 8;
-                                    var maxTop = Math.max(topClear + 20, window.innerHeight - 100);
-                                    var desiredTop = (typeof state.anchorViewportTop === 'number' && state.anchorViewportTop >= topClear && state.anchorViewportTop <= maxTop)
-                                        ? state.anchorViewportTop
-                                        : Math.round(topClear + (window.innerHeight - topClear) * 0.28);
-                                    var rect = anchorEl.getBoundingClientRect();
-                                    if (rect.top < 0 || rect.top > window.innerHeight) {
-                                        anchorEl.scrollIntoView({ behavior: 'auto', block: 'center' });
-                                        rect = anchorEl.getBoundingClientRect();
+                                return withInstantScroll(function () {
+                                    if (anchorEl) {
+                                        if (anchorEl.style) anchorEl.style.contentVisibility = 'visible';
+                                        var topClear = (typeof getTopToolbarClearance === 'function' ? getTopToolbarClearance() : 80) + 8;
+                                        var maxTop = Math.max(topClear + 20, window.innerHeight - 100);
+                                        var desiredTop = (typeof state.anchorViewportTop === 'number' && state.anchorViewportTop >= topClear && state.anchorViewportTop <= maxTop)
+                                            ? state.anchorViewportTop
+                                            : Math.round(topClear + (window.innerHeight - topClear) * 0.28);
+                                        var rect = anchorEl.getBoundingClientRect();
+                                        if (rect.top < 0 || rect.top > window.innerHeight) {
+                                            anchorEl.scrollIntoView({ behavior: 'instant', block: 'center' });
+                                            rect = anchorEl.getBoundingClientRect();
+                                        }
+                                        var delta = rect.top - desiredTop;
+                                        if (Math.abs(delta) > 3) {
+                                            window.scrollBy({ top: delta, behavior: 'instant' });
+                                        }
+                                        var afterRect = anchorEl.getBoundingClientRect();
+                                        return Math.abs(afterRect.top - desiredTop) <= 4;
+                                    } else if (targetY > 0) {
+                                        window.scrollTo({ top: targetY, behavior: 'instant' });
+                                        return Math.abs((window.scrollY || 0) - targetY) <= 4;
                                     }
-                                    var delta = rect.top - desiredTop;
-                                    if (Math.abs(delta) > 3) {
-                                        window.scrollBy({ top: delta, behavior: 'auto' });
-                                    }
-                                    var afterRect = anchorEl.getBoundingClientRect();
-                                    return Math.abs(afterRect.top - desiredTop) <= 4;
-                                } else if (targetY > 0) {
-                                    window.scrollTo({ top: targetY, behavior: 'auto' });
-                                    return Math.abs((window.scrollY || 0) - targetY) <= 4;
-                                }
-                                return true;
+                                    return true;
+                                });
                             };
 
                             if (anchorEl && anchorEl.style) anchorEl.style.contentVisibility = 'visible';
-                            if (anchorEl) anchorEl.scrollIntoView({ behavior: 'auto', block: 'center' });
+                            withInstantScroll(function () {
+                                if (anchorEl) anchorEl.scrollIntoView({ behavior: 'instant', block: 'center' });
+                            });
                             alignSavedPosition();
 
-                            var settleLeft = 10;
+                            if (typeof ResizeObserver !== 'undefined' && bodyEl) {
+                                bodyRo = new ResizeObserver(function () {
+                                    if (userInteracted || Date.now() > restoreDeadline) {
+                                        if (bodyRo) { try { bodyRo.disconnect(); } catch (e) {} bodyRo = null; }
+                                        return;
+                                    }
+                                    alignSavedPosition();
+                                });
+                                bodyRo.observe(bodyEl);
+                            }
+
+                            var settleScheduled = false;
+                            var scheduleSettle = function () {
+                                if (userInteracted || settleScheduled) return;
+                                settleScheduled = true;
+                                settleTimer = setTimeout(function () {
+                                    settleScheduled = false;
+                                    requestAnimationFrame(runSettle);
+                                }, 60);
+                            };
+
                             var runSettle = function () {
                                 if (userInteracted) return;
-                                var ok = alignSavedPosition();
-                                settleLeft--;
-                                if (!ok && settleLeft > 0) {
-                                    requestAnimationFrame(runSettle);
+                                alignSavedPosition();
+                                if (Date.now() < restoreDeadline) {
+                                    scheduleSettle();
+                                } else if (bodyRo) {
+                                    try { bodyRo.disconnect(); } catch (e) {}
+                                    bodyRo = null;
                                 }
                             };
                             requestAnimationFrame(runSettle);
@@ -5692,17 +5869,20 @@ document.addEventListener('DOMContentLoaded', function () {
                             window.addEventListener('load', function onSaveRestoreLoad() {
                                 window.removeEventListener('load', onSaveRestoreLoad);
                                 if (!userInteracted) {
+                                    restoreDeadline = Math.max(restoreDeadline, Date.now() + 800);
                                     alignSavedPosition();
                                     requestAnimationFrame(alignSavedPosition);
+                                    scheduleSettle();
                                 }
                             });
                             if (document.fonts && document.fonts.ready) {
                                 document.fonts.ready.then(function () {
-                                    if (!userInteracted) alignSavedPosition();
+                                    if (!userInteracted) {
+                                        restoreDeadline = Math.max(restoreDeadline, Date.now() + 500);
+                                        alignSavedPosition();
+                                        scheduleSettle();
+                                    }
                                 });
-                            }
-                            if (state.editMode && anchorEl && typeof state.caretOffset === 'number' && state.caretOffset >= 0) {
-                                restoreCaretInElement(bodyEl, anchorEl, state.caretOffset);
                             }
                         }
                         if (state.searchQuery && typeof highlightAllInDocument === 'function') {
@@ -5719,6 +5899,9 @@ document.addEventListener('DOMContentLoaded', function () {
                                 if (groups[bestIdx]) groups[bestIdx].forEach(function (h) { h.classList.add('is-current'); });
                                 updateBookSearchNav(groups.length);
                             }
+                        }
+                        if (state.editMode && anchorEl && typeof state.caretOffset === 'number' && state.caretOffset >= 0) {
+                            restoreCaretInElement(bodyEl, anchorEl, state.caretOffset);
                         }
                     }
                 }

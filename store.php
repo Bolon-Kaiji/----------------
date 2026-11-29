@@ -78,6 +78,64 @@ function saveChapters($id, $chapters) {
     storeClearCache($id);
 }
 
+// প্লেইন টেক্সটের লাইনগুলো থেকে সূচিপত্র ব্লকের শুরুর ও শেষের ইনডেক্স বের করা
+function findTocLineRange($lines) {
+    $n = count($lines);
+    $first = -1;
+    $last = -1;
+    for ($i = 0; $i < $n; $i++) {
+        if (strpos($lines[$i], '#') !== false) {
+            if ($first === -1) $first = $i;
+            $last = $i;
+        }
+    }
+    if ($first === -1 || ($last - $first) < 3) {
+        return [-1, -1];
+    }
+
+    // ১. প্রথম #-যুক্ত লাইনের উপরে 'সূচিপত্র' / 'সূচীপত্র' শিরোনাম থাকলে তার ঠিক পর থেকেই শুরু করা
+    $start = $first;
+    $suchiIdx = -1;
+    $scanBackLimit = max(0, $first - 25);
+    for ($i = $first - 1; $i >= $scanBackLimit; $i--) {
+        $t = trim($lines[$i]);
+        if ($t !== '' && preg_match('/সূচ[িী]পত্র/u', $t)) {
+            $suchiIdx = $i;
+            break;
+        }
+    }
+    if ($suchiIdx !== -1) {
+        $s = $suchiIdx + 1;
+        while ($s < $first) {
+            $t = trim($lines[$s]);
+            if ($t === '' || preg_match('/^\(?\s*Contents\s*\)?$/i', $t)) {
+                $s++;
+                continue;
+            }
+            break;
+        }
+        $start = $s;
+    } else {
+        // ২. 'সূচিপত্র' না থাকলে পেছনের দিকে অধ্যায়/উপশিরোনাম লাইন পর্যন্ত যাওয়া
+        $minBack = max(0, $first - 15);
+        for ($i = $first - 1; $i >= $minBack; $i--) {
+            $h = trim($lines[$i]);
+            if ($h === '') continue;
+            if (strpos($h, '#') !== false) break;
+            if (mb_strpos($h, '।') !== false || mb_strlen($h) > 80) break;
+            if (preg_match('/^(?:প্রকাশক|ভূমিকা|মুখবন্ধ|কৃতজ্ঞতা)/u', $h)) break;
+            $start = $i;
+            if (preg_match('/^\S+\s*অধ্যা(?:\x{09DF}|\x{09AF}\x{09BC})(?:\s*[:ঃ\-–].*)?$/u', $h)
+                || preg_match('/^অধ্যা(?:\x{09DF}|\x{09AF}\x{09BC})\s*[-–ঃ:\s]*[০-৯0-9]+/u', $h)
+                || preg_match('/^Chapter\s+[0-9IVXLC]+/i', $h)) {
+                break;
+            }
+        }
+    }
+
+    return [$start, $last];
+}
+
 const ATMATATTVA_SERIES_NAME = 'আত্মতত্ত্ব ভেদ';
 const ATMATATTVA_TOTAL_VOLUMES = 8;
 
@@ -220,6 +278,33 @@ function extractColophonFromText($plainText, $fallbackColophon = [], $bookMeta =
             $col['price_bdt'] = str_replace('৳', 'টাকা', $price);
         }
 
+        // প্রকাশক, প্রকাশনা প্রতিষ্ঠান, ঠিকানা ও ফোন
+        if (preg_match('/প্রকাশক\s+(.+?)\s*(?:ফোন|প্রকাশকাল|গ্রন্থস্বত্ব|প্রচ্ছদ|বর্ণবিন্যাস|পরিবেশক|মুদ্রণ|মূল্য)/us', $head, $pm)) {
+            $pubLines = array_values(array_filter(array_map(function ($l) {
+                return trim(preg_replace('/\s+/u', ' ', $l));
+            }, preg_split('/\r\n|\r|\n/', trim($pm[1]))), function ($l) { return $l !== ''; }));
+            if (!empty($pubLines)) {
+                $col['publisher'] = $pubLines[0];
+                if (isset($pubLines[1]) && mb_strlen($pubLines[1]) <= 60) {
+                    $col['publishing_house'] = $pubLines[1];
+                }
+                if (count($pubLines) >= 3) {
+                    $col['address'] = implode(', ', array_slice($pubLines, 2));
+                } elseif (isset($pubLines[1]) && (mb_strpos($pubLines[1], 'রোড') !== false || mb_strpos($pubLines[1], 'ঢাকা') !== false)) {
+                    $col['address'] = $pubLines[1];
+                }
+            }
+        }
+        if (preg_match('/ফোন\s*[:：]?\s*([^\r\n]+)/u', $head, $phm)) {
+            $phParts = preg_split('/[;,]+/u', trim($phm[1]));
+            $phones = [];
+            foreach ($phParts as $pp) {
+                $pp = trim(preg_replace('/\s+/u', ' ', $pp));
+                if ($pp !== '') $phones[] = $pp;
+            }
+            if (!empty($phones)) $col['phones'] = $phones;
+        }
+
         // প্রকাশকাল অংশ থেকে সংস্করণ তথ্য স্বয়ংক্রিয়ভাবে বের করা
         if (preg_match('/প্রকাশকাল\s*(.+?)\s*(?:গ্রন্থস্বত্ব|প্রচ্ছদ|বর্ণবিন্যাস|পরিবেশক|মুদ্রণ|মূল্য)/us', $head, $em)) {
             $edRaw = preg_split('/\r\n|\r|\n/', trim($em[1]));
@@ -243,6 +328,45 @@ function extractColophonFromText($plainText, $fallbackColophon = [], $bookMeta =
             }
             if (!empty($parsedEditions)) {
                 $col['editions'] = $parsedEditions;
+            }
+        }
+
+        // ক্রেডিটসমূহ (গ্রন্থস্বত্ব, প্রচ্ছদ, বর্ণবিন্যাস, কম্পিউটার সেকশন, মুদ্রণ)
+        $parsedCredits = [];
+        if (preg_match('/গ্রন্থস্বত্ব\s*[:：]?\s*([^\r\n]+)/u', $head, $cm)) {
+            $parsedCredits[] = ['label' => 'গ্রন্থস্বত্ব', 'value' => trim(preg_replace('/\s+/u', ' ', $cm[1]))];
+        }
+        if (preg_match('/প্রচ্ছদ\s*[:：]?\s*([^\r\n]+)/u', $head, $cm)) {
+            $parsedCredits[] = ['label' => 'প্রচ্ছদ', 'value' => trim(preg_replace('/\s+/u', ' ', $cm[1]))];
+        }
+        if (preg_match('/বর্ণবিন্যাস\s*[:：]?\s*([^\r\n]+)/u', $head, $cm)) {
+            $parsedCredits[] = ['label' => 'বর্ণবিন্যাস', 'value' => trim(preg_replace('/\s+/u', ' ', $cm[1]))];
+        }
+        if (preg_match('/কম্পিউটার\s+সেকশন[,ঃ:\s]+([^\r\n]+)/u', $head, $cm)) {
+            $parsedCredits[] = ['label' => 'কম্পিউটার সেকশন', 'value' => trim(preg_replace('/\s+/u', ' ', $cm[1]))];
+        }
+        if (preg_match('/মুদ্রণ\s*[:：]?\s*([^\r\n]+)/u', $head, $cm)) {
+            $parsedCredits[] = ['label' => 'মুদ্রণ', 'value' => trim(preg_replace('/\s+/u', ' ', $cm[1]))];
+        }
+        if (!empty($parsedCredits)) {
+            $col['credits'] = $parsedCredits;
+        }
+
+        // পরিবেশক
+        if (preg_match('/পরিবেশক\s+(.+?)\s*(?:মুদ্রণ|মূল্য|US\s*\$|ISBN)/us', $head, $dm)) {
+            $distBlock = trim(preg_replace('/\s+/u', ' ', $dm[1]));
+            if ($distBlock !== '') {
+                $parsedDist = [];
+                if (preg_match_all('/((?:উত্তর\s+আমেরিকা|যুক্তরাজ্য|ঢাকা|বাংলাদেশ)?\s*পরিবেশক)\s*[ঃ:]\s*([^।]+(?:।|$))/u', $distBlock, $dmm, PREG_SET_ORDER)) {
+                    foreach ($dmm as $row) {
+                        $parsedDist[] = ['label' => trim($row[1]), 'value' => rtrim(trim($row[2]), '।')];
+                    }
+                } else {
+                    $parsedDist[] = ['label' => 'পরিবেশক', 'value' => $distBlock];
+                }
+                if (!empty($parsedDist)) {
+                    $col['distributors'] = $parsedDist;
+                }
             }
         }
     }

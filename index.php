@@ -276,11 +276,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
             // সূচিপত্র ব্লক বাদ দেওয়ার সেট
             $skipSet = [];
             $pl = preg_split('/\r\n|\r|\n/', $plainContent);
-            $first = -1; $last = -1;
-            for ($i = 0; $i < count($pl); $i++) { if (strpos($pl[$i], '#') !== false) { if ($first === -1) $first = $i; $last = $i; } }
-            if ($first !== -1) {
-                $s = $first;
-                if ($s - 1 >= 0 && trim($pl[$s - 1]) !== '' && strpos($pl[$s - 1], '#') === false && mb_strlen(trim($pl[$s - 1])) <= 40) $s--;
+            list($s, $last) = findTocLineRange($pl);
+            if ($s !== -1 && $last >= $s) {
                 for ($i = $s; $i <= $last; $i++) { $tt = trim($pl[$i]); if ($tt !== '') $skipSet[$tt] = true; }
             }
             $html = docxToHtml($fullAbsPath, __DIR__ . "/uploads/books/$id", "uploads/books/$id", $skipSet);
@@ -915,7 +912,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
                         <input type="file" id="fullBookFileInput" name="full_book_file" accept=".doc,.docx,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document" onchange="updateFullBookFileUi()">
                         <button type="button" id="deleteBookBtn" class="btn-clear-file" onclick="openDeleteBookModal()">🗑️ বই ডিলেট করুন</button>
                         <button type="button" id="clearFullBookFileBtn" class="btn-clear-file" onclick="clearFullBookFile()">🗑️ ফোল্ডার পরিষ্কার করুন</button>
-                        <button type="button" id="reloadBookUploadBtn" class="btn-reload-book" onclick="handleUploadBoxReload()">🔄 বই রিলোড<?= !empty($trash) ? ' (' . count($trash) . ')' : '' ?></button>
+                        <button type="button" id="reloadBookUploadBtn" class="btn-reload-book" onclick="handleUploadBoxReload()">🔄 ফিরিয়ে আনুন<?= !empty($trash) ? ' (' . count($trash) . ')' : '' ?></button>
                     </div>
                     <div id="fullBookFileStatus" class="fullbook-file-status">কোনো ফাইল নির্বাচিত নেই।</div>
                 </div>
@@ -1271,7 +1268,7 @@ function clearFullBookFile() {
         input.value = '';
     }
     if (status) {
-        status.textContent = 'নির্বাচিত ফাইলটি সরানো হয়েছে (বই রিলোড চাপলে আবার ফেরত পাওয়া যাবে)।';
+        status.textContent = 'নির্বাচিত ফাইলটি সরানো হয়েছে (ফিরিয়ে আনুন চাপলে আবার ফেরত পাওয়া যাবে)।';
         status.style.color = '#b91c1c';
     }
 }
