@@ -24,6 +24,7 @@ if (!isset($books[$id])) {
 }
 
 $book = $books[$id];
+$volInfo = seriesResolveVolumeInfo($book, $books);
 $chapters = null;
 $getChapters = function () use ($id, &$chapters) {
     if ($chapters === null) {
@@ -2529,7 +2530,42 @@ function extractBookNotes($plain, $book = []) {
                 </div>
 
                 <!-- ৩. গ্রন্থপরিচিতি ও প্রকাশনা বক্স -->
-                <?php if (!empty($book['colophon']) && is_array($book['colophon'])): $col = $book['colophon']; ?>
+                <?php if (!empty($book['colophon']) && is_array($book['colophon'])):
+                    $col = $book['colophon'];
+                    $colLogo = !empty($col['logo']) ? $col['logo'] : 'uploads/books/samachar_logo.png';
+                    $colTitle = !empty($col['book_title']) ? $col['book_title'] : ($book['title'] ?? '');
+                    if (!empty($volInfo['is_series']) && !empty($volInfo['volume']) && !preg_match('/\(\s*[১-৮1-8]\s*(?:ম|য়|র্থ|ষ্ঠ)?\s*খ[ণ্ডন্ড]\s*\)/u', $colTitle)) {
+                        $colTitle = seriesFormatTitleWithVolume($colTitle, $volInfo['volume']);
+                    }
+                    $colAuthor = !empty($col['author']) ? $col['author'] : ($book['author'] ?? '');
+                    $colPublisher = $col['publisher'] ?? '';
+                    $colHouse = $col['publishing_house'] ?? '';
+                    $colAddress = $col['address'] ?? '';
+                    $colPhones = is_array($col['phones'] ?? null) ? array_filter($col['phones']) : [];
+                    $colEditions = is_array($col['editions'] ?? null) ? $col['editions'] : [];
+                    $colCredits = is_array($col['credits'] ?? null) ? $col['credits'] : [];
+                    $colDistributors = is_array($col['distributors'] ?? null) ? $col['distributors'] : [];
+                    $colPriceBdt = !empty($col['price_bdt']) ? $col['price_bdt'] : ($book['price'] ?? '');
+                    $colPriceUsd = $col['price_usd'] ?? '';
+                    $colIsbn = $col['isbn'] ?? '';
+
+                    // ক্রেডিটগুলোকে লেবেল অনুযায়ী সাজিয়ে নেওয়া
+                    $copyrightVal = '';
+                    $coverCreditVal = '';
+                    $typesetParts = [];
+                    $printVal = '';
+                    $extraCredits = [];
+                    foreach ($colCredits as $cr) {
+                        $lbl = trim((string)($cr['label'] ?? ''));
+                        $val = trim((string)($cr['value'] ?? ''));
+                        if ($val === '') continue;
+                        if ($lbl === 'গ্রন্থস্বত্ব') $copyrightVal = $val;
+                        elseif ($lbl === 'প্রচ্ছদ') $coverCreditVal = $val;
+                        elseif ($lbl === 'বর্ণবিন্যাস' || $lbl === 'কম্পিউটার সেকশন') $typesetParts[] = ($lbl === 'কম্পিউটার সেকশন' ? 'কম্পিউটার সেকশন ' . $val : $val);
+                        elseif ($lbl === 'মুদ্রণ') $printVal = $val;
+                        else $extraCredits[] = ['label' => $lbl, 'value' => $val];
+                    }
+                ?>
                 <div class="mw-ib-card mw-ib-colophon">
                     <div class="mw-col-head">
                         <div class="mw-col-ornament">✦ গ্রন্থপরিচিতি ও প্রকাশনা ✦</div>
@@ -2537,54 +2573,115 @@ function extractBookNotes($plain, $book = []) {
 
                     <div class="mw-col-body">
                         <table class="mw-col-table">
+                            <?php if ($colLogo !== ''): ?>
                             <tr>
                                 <th></th>
-                                <td><img src="uploads/books/samachar_logo.png" alt="সমাচার লোগো" class="mw-col-logo-img"></td>
+                                <td><img src="<?= htmlspecialchars($colLogo) ?>" alt="<?= htmlspecialchars($colHouse !== '' ? $colHouse : 'প্রকাশনা') ?> লোগো" class="mw-col-logo-img"></td>
                             </tr>
+                            <?php endif; ?>
+                            <?php if ($colTitle !== ''): ?>
                             <tr>
                                 <th></th>
-                                <td><strong>আত্মতত্ত্ব ভেদ [মানবদেহ] (১ম খণ্ড)</strong></td>
+                                <td><strong><?= htmlspecialchars($colTitle) ?></strong></td>
                             </tr>
+                            <?php endif; ?>
+                            <?php if ($colAuthor !== ''): ?>
                             <tr>
                                 <th>লেখক</th>
-                                <td>বলন কাঁইজি</td>
+                                <td><?= htmlspecialchars($colAuthor) ?></td>
                             </tr>
+                            <?php endif; ?>
+                            <?php if ($colPublisher !== '' || $colHouse !== '' || $colAddress !== ''): ?>
                             <tr>
                                 <th>প্রকাশক</th>
-                                <td>মোঃ শাহ্ আলম সরকার<br>সমাচার<br>৩৭ পি. কে. রায় রোড, বাংলাবাজার, ঢাকা</td>
+                                <td><?= implode('<br>', array_map('htmlspecialchars', array_filter([$colPublisher, $colHouse, $colAddress]))) ?></td>
                             </tr>
+                            <?php endif; ?>
+                            <?php if (!empty($colPhones)): ?>
                             <tr>
                                 <th>ফোন</th>
-                                <td>০২-৪৭১১৬১৪৩ ০১৭৩৫-৬৭৪৬৫৭</td>
+                                <td><?= htmlspecialchars(implode(' ', $colPhones)) ?></td>
                             </tr>
+                            <?php endif; ?>
+                            <?php if (!empty($colEditions)): ?>
                             <tr>
                                 <th>প্রকাশকাল</th>
-                                <td>তৃতীয় সংস্করণ, সেপ্টেম্বর ২০২৫<br>(পরিমার্জিত ও সংশোধিত সংস্করণ)<br>দ্বিতীয় সংস্করণ, বইমেলা ২০১৮<br>প্রথম প্রকাশ এপ্রিল ২০১১</td>
+                                <td>
+                                    <?php
+                                    $edLines = [];
+                                    foreach ($colEditions as $ed) {
+                                        $lineParts = array_filter([trim((string)($ed['label'] ?? '')), trim((string)($ed['date'] ?? ''))]);
+                                        $lineStr = htmlspecialchars(implode(', ', $lineParts));
+                                        $noteStr = trim((string)($ed['note'] ?? ''));
+                                        if ($lineStr !== '') $edLines[] = $lineStr;
+                                        if ($noteStr !== '') $edLines[] = htmlspecialchars($noteStr);
+                                    }
+                                    echo implode('<br>', $edLines);
+                                    ?>
+                                </td>
                             </tr>
+                            <?php endif; ?>
+                            <?php if ($copyrightVal !== ''): ?>
                             <tr>
                                 <th>গ্রন্থস্বত্ব</th>
-                                <td>লেখক</td>
+                                <td><?= htmlspecialchars($copyrightVal) ?></td>
                             </tr>
+                            <?php endif; ?>
+                            <?php if ($coverCreditVal !== ''): ?>
                             <tr>
                                 <th>প্রচ্ছদ</th>
-                                <td><span class="mw-col-cover-credit">মশিউর রহমান</span></td>
+                                <td><span class="mw-col-cover-credit"><?= htmlspecialchars($coverCreditVal) ?></span></td>
                             </tr>
+                            <?php endif; ?>
+                            <?php if (!empty($typesetParts)): ?>
                             <tr>
                                 <th>বর্ণবিন্যাস</th>
-                                <td><span class="mw-col-typeset-credit">সজিব হোসেন<br>কম্পিউটার সেকশন কাঁই ফাউন্ডেশন, ঢাকা</span></td>
+                                <td><span class="mw-col-typeset-credit"><?= implode('<br>', array_map('htmlspecialchars', $typesetParts)) ?></span></td>
                             </tr>
+                            <?php endif; ?>
+                            <?php if (!empty($colDistributors)): ?>
                             <tr>
                                 <th>পরিবেশক</th>
-                                <td>এস.এস. বুক্স ৩৮ বাংলাবাজার, ঢাকা<br>উত্তর আমেরিকা পরিবেশক মুক্তধারা, জ্যাকশন হাইট, নিউইয়র্ক, যুক্তরাষ্ট্র। যুক্তরাজ্য পরিবেশক সঙ্গীতা লিমিটেড, ২২ ব্রিকলেন, লন্ডন, যুক্তরাজ্য</td>
+                                <td>
+                                    <?php
+                                    $distLines = [];
+                                    foreach ($colDistributors as $dist) {
+                                        $dLbl = trim((string)($dist['label'] ?? ''));
+                                        $dVal = trim((string)($dist['value'] ?? ''));
+                                        if ($dVal === '') continue;
+                                        $distLines[] = htmlspecialchars($dLbl === 'পরিবেশক' ? $dVal : ($dLbl . ' ' . $dVal));
+                                    }
+                                    echo implode('<br>', $distLines);
+                                    ?>
+                                </td>
                             </tr>
+                            <?php endif; ?>
+                            <?php if ($printVal !== ''): ?>
                             <tr>
                                 <th>মুদ্রণ</th>
-                                <td>অনন্যা প্রিন্টার্স</td>
+                                <td><?= htmlspecialchars($printVal) ?></td>
                             </tr>
+                            <?php endif; ?>
+                            <?php foreach ($extraCredits as $ec): ?>
+                            <tr>
+                                <th><?= htmlspecialchars($ec['label']) ?></th>
+                                <td><?= htmlspecialchars($ec['value']) ?></td>
+                            </tr>
+                            <?php endforeach; ?>
+                            <?php if ($colPriceBdt !== '' || $colPriceUsd !== '' || $colIsbn !== ''): ?>
                             <tr>
                                 <th>মূল্য</th>
-                                <td>৫০০ টাকা<br>US $ : 10.00<br><span class="mw-col-isbn-label">ISBN</span> : 984-70182-0014-2</td>
+                                <td>
+                                    <?php
+                                    $priceLines = [];
+                                    if ($colPriceBdt !== '') $priceLines[] = htmlspecialchars($colPriceBdt);
+                                    if ($colPriceUsd !== '') $priceLines[] = htmlspecialchars($colPriceUsd);
+                                    if ($colIsbn !== '') $priceLines[] = '<span class="mw-col-isbn-label">ISBN</span> : ' . htmlspecialchars($colIsbn);
+                                    echo implode('<br>', $priceLines);
+                                    ?>
+                                </td>
                             </tr>
+                            <?php endif; ?>
                         </table>
                     </div>
                 </div>
@@ -2623,6 +2720,9 @@ function extractBookNotes($plain, $book = []) {
                 <header class="mw-pub-hero">
                     <div class="mw-pub-hero-meta">
                         <span class="mw-pub-cat"><?= htmlspecialchars($book['category'] ?? 'গ্রন্থ') ?></span>
+                        <?php if (!empty($volInfo['is_series']) && !empty($volInfo['volume'])): ?>
+                            <span class="mw-pub-stat">📚 খণ্ড <?= htmlspecialchars($volInfo['volume_bn']) ?> / <?= htmlspecialchars($volInfo['total_bn']) ?> (<?= htmlspecialchars($volInfo['label']) ?>)</span>
+                        <?php endif; ?>
                         <?php if (!empty($book['pages'])): ?>
                             <span class="mw-pub-stat">📄 <?= htmlspecialchars($book['pages']) ?></span>
                         <?php endif; ?>

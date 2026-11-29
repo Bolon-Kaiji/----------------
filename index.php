@@ -331,6 +331,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
     if (trim($content) === '') {
         $message = "বই আপলোড হয়নি — বিষয়বস্তু খালি। অনুগ্রহ করে লেখা লিখুন অথবা সম্পূর্ণ বইয়ের ফাইল (.doc/.docx) আপলোড করুন।";
     } else {
+        $tempMeta = [
+            'id' => $id,
+            'title' => $title,
+            'author' => $author,
+            'category' => $category,
+            'pages' => $pages,
+            'price' => $price,
+            'access' => $access,
+        ];
+        $volInfo = seriesResolveVolumeInfo($tempMeta, $books, $plainContent);
+        if (!empty($volInfo['is_series']) && !empty($volInfo['volume']) && !preg_match('/\(\s*[১-৮1-8]\s*(?:ম|য়|র্থ|ষ্ঠ)?\s*খ[ণ্ডন্ড]\s*\)/u', $title)) {
+            $title = seriesFormatTitleWithVolume($title, $volInfo['volume']);
+        }
         $newMeta = [
             'id' => $id,
             'title' => $title,
@@ -344,28 +357,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
             'full_book_file' => $fullBookPath,
             'papers' => $papers,
         ];
-        if (!empty($templateBook['colophon']) && is_array($templateBook['colophon'])) {
-            $colophon = $templateBook['colophon'];
-            $colophon['book_title'] = $title;
-            $colophon['author'] = $author;
-            $newMeta['colophon'] = $colophon;
-        } else {
-            $newMeta['colophon'] = [
-                'book_title' => $title,
-                'logo' => 'uploads/books/samachar_logo.png',
-                'author' => $author,
-                'publisher' => 'মোঃ শাহ্ আলম সরকার',
-                'publishing_house' => 'সমাচার',
-                'address' => '৩৭ পি. কে. রায় রোড, বাংলাবাজার, ঢাকা',
-                'phones' => ['০২-৪৭১১৬১৪৩', '০১৭৩৫-৬৭৪৬৫৭'],
-                'editions' => [],
-                'credits' => [],
-                'distributors' => [],
-                'price_bdt' => $price,
-                'price_usd' => '',
-                'isbn' => '',
-            ];
-        }
+        $fallbackCol = (!empty($templateBook['colophon']) && is_array($templateBook['colophon'])) ? $templateBook['colophon'] : [];
+        $newMeta['colophon'] = extractColophonFromText($plainContent, $fallbackCol, [
+            'title' => $title,
+            'author' => $author,
+            'price' => $price,
+        ]);
         addBook($id, $newMeta, [
             ['title' => $chapter_title, 'content' => $content, 'plain' => $plainContent]
         ]);
@@ -396,7 +393,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
             $books = loadBooks();
             $trash = loadTrash();
             $safeTitle = htmlspecialchars($res['title'], ENT_QUOTES, 'UTF-8');
-            $message = "'{$safeTitle}' বইটি রিসাইকেল বিনে (ফাইল মুছুন) সংরক্ষণ করা হয়েছে। প্রয়োজনে 'বই রিলোড' বাটনে ক্লিক করে অবিকল ফিরিয়ে আনতে পারবেন।";
+            $message = "'{$safeTitle}' বইটি রিসাইকেল বিনে (ফোল্ডার পরিষ্কার করুন) সংরক্ষণ করা হয়েছে। প্রয়োজনে 'বই রিলোড' বাটনে ক্লিক করে অবিকল ফিরিয়ে আনতে পারবেন।";
         } else {
             $message = "বইটি খুঁজে পাওয়া যায়নি বা আগেই সরানো হয়েছে।";
         }
@@ -916,7 +913,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
                     <label>সম্পূর্ণ বইয়ের ফাইল (.doc / .docx) — আপলোড করলে লেখা স্বয়ংক্রিয়ভাবে যুক্ত হবে</label>
                     <div class="fullbook-file-row">
                         <input type="file" id="fullBookFileInput" name="full_book_file" accept=".doc,.docx,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document" onchange="updateFullBookFileUi()">
-                        <button type="button" id="clearFullBookFileBtn" class="btn-clear-file" onclick="clearFullBookFile()">🗑️ ফাইল মুছুন</button>
+                        <button type="button" id="deleteBookBtn" class="btn-clear-file" onclick="openDeleteBookModal()">🗑️ বই ডিলেট করুন</button>
+                        <button type="button" id="clearFullBookFileBtn" class="btn-clear-file" onclick="clearFullBookFile()">🗑️ ফোল্ডার পরিষ্কার করুন</button>
                         <button type="button" id="reloadBookUploadBtn" class="btn-reload-book" onclick="handleUploadBoxReload()">🔄 বই রিলোড<?= !empty($trash) ? ' (' . count($trash) . ')' : '' ?></button>
                     </div>
                     <div id="fullBookFileStatus" class="fullbook-file-status">কোনো ফাইল নির্বাচিত নেই।</div>
@@ -1077,6 +1075,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
             <?php else: ?>
                 <?php foreach ($books as $bid => $book):
                     $isFree = ($book['access'] ?? '') === 'ফ্রি';
+                    $cardVol = seriesResolveVolumeInfo($book, $books);
                 ?>
                     <div class="book-card"
                          data-title="<?= htmlspecialchars(mb_strtolower($book['title'] ?? '', 'UTF-8')) ?>"
@@ -1098,6 +1097,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
                         <div class="book-info">
                             <h3><?= htmlspecialchars($book['title']) ?></h3>
                             <div class="book-meta-tags">
+                                <?php if (!empty($cardVol['is_series']) && !empty($cardVol['volume'])): ?>
+                                    <span class="book-tag">খণ্ড <?= htmlspecialchars($cardVol['volume_bn']) ?>/<?= htmlspecialchars($cardVol['total_bn']) ?></span>
+                                <?php endif; ?>
                                 <span class="book-tag cat"><?= htmlspecialchars($book['category']) ?></span>
                                 <span class="book-tag"><?= htmlspecialchars($book['pages']) ?></span>
                                 <span class="book-tag <?= $isFree ? 'access-free' : 'access-paid' ?>"><?= htmlspecialchars($book['access']) ?></span>
@@ -1135,8 +1137,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
     <div class="modal-content">
         <span class="close-modal" onclick="closeTrashModal()">&times;</span>
         <h2>🔄 বই রিলোড ও রিসাইকেল বিন</h2>
-        <p style="color:#475569; font-size:13.5px; margin:6px 0 0;">এখানে 'ফাইল মুছুন' দিয়ে সরানো বইগুলো সেভ থাকে। <b>বই রিলোড</b> চাপলে বইটি একটি ডটও না হারিয়ে অবিকল ফিরে আসবে; আর চাইলে এখান থেকেই চিরতরে মুছতে পারবেন।</p>
+        <p style="color:#475569; font-size:13.5px; margin:6px 0 0;">এখানে রিসাইকেল বিনে পাঠানো বইগুলো সেভ থাকে। <b>বই রিলোড</b> চাপলে বইটি একটি ডটও না হারিয়ে অবিকল ফিরে আসবে; আর চাইলে এখান থেকেই চিরতরে মুছতে পারবেন।</p>
         <div class="trash-list" id="trashList"></div>
+    </div>
+</div>
+
+<!-- বই ডিলেট করার মডাল -->
+<div class="modal" id="deleteBookModal">
+    <div class="modal-content">
+        <span class="close-modal" onclick="closeDeleteBookModal()">&times;</span>
+        <h2>🗑️ বই ডিলেট করুন</h2>
+        <p style="color:#475569; font-size:13.5px; margin:6px 0 0;">যে বইটি ডিলেট করতে চান সেটি নির্বাচন করুন। <b>পুরো বই ডিলেট করুন</b> চাপলে বইটি ও এর ফাইলসমূহ সম্পূর্ণ ডিলেট হবে।</p>
+        <div class="trash-list" id="deleteBookList"></div>
     </div>
 </div>
 
@@ -1168,7 +1180,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
 
 <script>
 const BOOKS = <?= json_encode(array_map(function ($b) {
-    return ['title' => $b['title'], 'price' => $b['price'], 'access' => $b['access'], 'papers' => $b['papers'] ?? []];
+    return ['title' => $b['title'], 'author' => $b['author'] ?? '', 'price' => $b['price'], 'access' => $b['access'], 'papers' => $b['papers'] ?? []];
 }, $books), JSON_UNESCAPED_UNICODE) ?>;
 const TRASH_BOOKS = <?= json_encode(array_map(function ($t) {
     return ['id' => $t['id'] ?? '', 'title' => $t['title'] ?? '', 'author' => $t['author'] ?? '', 'deleted_at' => $t['deleted_at'] ?? ''];
@@ -1287,7 +1299,7 @@ function handleUploadBoxReload() {
 function deleteBook(id) {
     const book = BOOKS[id];
     const title = book ? book.title : id;
-    const msg = 'আপনি কি "' + title + '" বইটি তালিকা থেকে সরিয়ে রিসাইকেল বিনে (ফাইল মুছুন) রাখতে চান?\n\n'
+    const msg = 'আপনি কি "' + title + '" বইটি তালিকা থেকে সরিয়ে রিসাইকেল বিনে (ফোল্ডার পরিষ্কার করুন) রাখতে চান?\n\n'
         + 'নিশ্চিত থাকুন: বইটির কোনো ফাইল বা ডট (.) হারাবে না। পরে "বই রিলোড" বাটনে ক্লিক করলেই অবিকল ফিরে আসবে।';
     if (!confirm(msg)) return;
     document.getElementById('deleteBookId').value = id;
@@ -1359,6 +1371,63 @@ function closeTrashModal() {
     const modal = document.getElementById('trashModal');
     if (modal) modal.style.display = 'none';
 }
+
+function openDeleteBookModal() {
+    const modal = document.getElementById('deleteBookModal');
+    const list = document.getElementById('deleteBookList');
+    if (!modal || !list) return;
+    list.innerHTML = '';
+
+    const entries = Object.entries(BOOKS || {});
+    if (entries.length === 0) {
+        list.innerHTML = '<div style="padding:24px; text-align:center; color:#64748b;">তালিকায় ডিলেট করার মতো কোনো বই নেই।</div>';
+    } else {
+        entries.forEach(([id, book]) => {
+            const row = document.createElement('div');
+            row.className = 'trash-item';
+
+            const info = document.createElement('div');
+            info.className = 'trash-item-info';
+            const titleEl = document.createElement('strong');
+            titleEl.textContent = book.title || id;
+            const metaEl = document.createElement('small');
+            metaEl.textContent = (book.author ? book.author + ' • ' : '') + (book.access || '') + (book.price ? ' • ' + book.price : '');
+            info.appendChild(titleEl);
+            info.appendChild(metaEl);
+
+            const actions = document.createElement('div');
+            actions.className = 'trash-item-actions';
+
+            const softBtn = document.createElement('button');
+            softBtn.type = 'button';
+            softBtn.className = 'btn-reload-book';
+            softBtn.textContent = '♻️ রিসাইকেল বিনে নিন';
+            softBtn.onclick = () => deleteBook(id);
+
+            const permBtn = document.createElement('button');
+            permBtn.type = 'button';
+            permBtn.className = 'btn-clear-file';
+            permBtn.textContent = '🗑️ পুরো বই ডিলেট করুন';
+            permBtn.onclick = () => permanentDeleteBook(id, book.title || id);
+
+            actions.appendChild(softBtn);
+            actions.appendChild(permBtn);
+            row.appendChild(info);
+            row.appendChild(actions);
+            list.appendChild(row);
+        });
+    }
+    modal.style.display = 'flex';
+}
+
+function closeDeleteBookModal() {
+    const modal = document.getElementById('deleteBookModal');
+    if (modal) modal.style.display = 'none';
+}
+
+document.getElementById('deleteBookModal')?.addEventListener('click', (e) => {
+    if (e.target.id === 'deleteBookModal') closeDeleteBookModal();
+});
 
 document.getElementById('trashModal')?.addEventListener('click', (e) => {
     if (e.target.id === 'trashModal') closeTrashModal();

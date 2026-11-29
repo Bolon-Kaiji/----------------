@@ -78,6 +78,183 @@ function saveChapters($id, $chapters) {
     storeClearCache($id);
 }
 
+const ATMATATTVA_SERIES_NAME = 'আত্মতত্ত্ব ভেদ';
+const ATMATATTVA_TOTAL_VOLUMES = 8;
+
+function seriesToBengaliDigits($str) {
+    return strtr((string)$str, ['0' => '০', '1' => '১', '2' => '২', '3' => '৩', '4' => '৪', '5' => '৫', '6' => '৬', '7' => '৭', '8' => '৮', '9' => '৯']);
+}
+
+function seriesToAsciiDigits($str) {
+    return strtr((string)$str, ['০' => '0', '১' => '1', '২' => '2', '৩' => '3', '৪' => '4', '৫' => '5', '৬' => '6', '৭' => '7', '৮' => '8', '৯' => '9']);
+}
+
+function seriesBengaliOrdinal($num) {
+    $map = [
+        1 => '১ম',
+        2 => '২য়',
+        3 => '৩য়',
+        4 => '৪র্থ',
+        5 => '৫ম',
+        6 => '৬ষ্ঠ',
+        7 => '৭ম',
+        8 => '৮ম',
+    ];
+    $n = (int)$num;
+    if (isset($map[$n])) return $map[$n];
+    return $n > 0 ? seriesToBengaliDigits($n) . 'তম' : '';
+}
+
+function seriesDetectVolumeNumber($text, $fallback = 0) {
+    $t = (string)$text;
+    if ($t !== '') {
+        // (১ম খণ্ড) .. (৮ম খণ্ড) বা ১ম খণ্ড .. ৮ম খণ্ড
+        if (preg_match('/([১-৮1-8])\s*(?:ম|য়|র্থ|ষ্ঠ|st|nd|rd|th)?\s*খ[ণ্ডন্ড]/u', $t, $m)) {
+            return (int)seriesToAsciiDigits($m[1]);
+        }
+        // Part 1 .. Part 8 বা খণ্ড ১ .. খণ্ড ৮
+        if (preg_match('/(?:Part|খ[ণ্ডন্ড])\s*[:\-]?\s*([১-৮1-8])/iu', $t, $m)) {
+            return (int)seriesToAsciiDigits($m[1]);
+        }
+        // বাংলা শব্দে খণ্ড (প্রথম খণ্ড .. অষ্টম খণ্ড)
+        $wordMap = [
+            'প্রথম' => 1, 'দ্বিতীয়' => 2, 'দ্বিতীয়' => 2,
+            'তৃতীয়' => 3, 'তৃতীয়' => 3, 'চতুর্থ' => 4,
+            'পঞ্চম' => 5, 'ষষ্ঠ' => 6, 'সপ্তম' => 7, 'অষ্টম' => 8,
+        ];
+        foreach ($wordMap as $word => $num) {
+            if (preg_match('/' . preg_quote($word, '/') . '\s*খ[ণ্ডন্ড]/u', $t)) {
+                return $num;
+            }
+        }
+        // শুরুতে "১." বা "২." থাকলে
+        if (preg_match('/^\s*([১-৮1-8])\s*\./u', $t, $m)) {
+            return (int)seriesToAsciiDigits($m[1]);
+        }
+    }
+    return (int)$fallback;
+}
+
+function seriesIsAtmatattva($title) {
+    return mb_strpos((string)$title, ATMATATTVA_SERIES_NAME, 0, 'UTF-8') !== false;
+}
+
+function seriesResolveVolumeInfo($book, $allBooks = [], $plainText = '') {
+    $title = (string)($book['title'] ?? '');
+    $colTitle = (string)($book['colophon']['book_title'] ?? '');
+    $isSeries = seriesIsAtmatattva($title) || seriesIsAtmatattva($colTitle);
+
+    $fallbackPos = 0;
+    if ($isSeries && is_array($allBooks) && !empty($allBooks)) {
+        $pos = 0;
+        $bookId = (string)($book['id'] ?? '');
+        foreach ($allBooks as $bid => $b) {
+            if (seriesIsAtmatattva($b['title'] ?? '') || seriesIsAtmatattva($b['colophon']['book_title'] ?? '')) {
+                $pos++;
+                if ((string)$bid === $bookId || ($bookId === '' && ($b['title'] ?? '') === $title)) {
+                    $fallbackPos = $pos;
+                    break;
+                }
+            }
+        }
+        if ($fallbackPos === 0) {
+            $fallbackPos = $pos + 1;
+        }
+    }
+
+    $vol = seriesDetectVolumeNumber($title, 0);
+    if ($vol <= 0) $vol = seriesDetectVolumeNumber($colTitle, 0);
+    if ($vol <= 0 && $plainText !== '') $vol = seriesDetectVolumeNumber(mb_substr($plainText, 0, 2000, 'UTF-8'), 0);
+    if ($vol <= 0 && $isSeries) $vol = $fallbackPos;
+    if ($vol > ATMATATTVA_TOTAL_VOLUMES) $vol = ATMATATTVA_TOTAL_VOLUMES;
+
+    $ord = $vol > 0 ? seriesBengaliOrdinal($vol) : '';
+    return [
+        'is_series' => $isSeries,
+        'volume' => $vol,
+        'total' => ATMATATTVA_TOTAL_VOLUMES,
+        'volume_bn' => $vol > 0 ? seriesToBengaliDigits($vol) : '',
+        'total_bn' => seriesToBengaliDigits(ATMATATTVA_TOTAL_VOLUMES),
+        'ordinal' => $ord,
+        'label' => $ord !== '' ? ($ord . ' খণ্ড') : '',
+    ];
+}
+
+function seriesFormatTitleWithVolume($title, $volNum) {
+    $t = trim((string)$title);
+    $n = (int)$volNum;
+    if ($t === '' || $n <= 0) return $t;
+    $ord = seriesBengaliOrdinal($n);
+    $khandLabel = '(' . $ord . ' খণ্ড)';
+    if (preg_match('/\(\s*[১-৮1-8]\s*(?:ম|য়|র্থ|ষ্ঠ)?\s*খ[ণ্ডন্ড]\s*\)/u', $t)) {
+        return preg_replace('/\(\s*[১-৮1-8]\s*(?:ম|য়|র্থ|ষ্ঠ)?\s*খ[ণ্ডন্ড]\s*\)/u', $khandLabel, $t, 1);
+    }
+    return $t . ' ' . $khandLabel;
+}
+
+function extractColophonFromText($plainText, $fallbackColophon = [], $bookMeta = []) {
+    $col = is_array($fallbackColophon) ? $fallbackColophon : [];
+    $title = trim((string)($bookMeta['title'] ?? ($col['book_title'] ?? '')));
+    $author = trim((string)($bookMeta['author'] ?? ($col['author'] ?? '')));
+    $price = trim((string)($bookMeta['price'] ?? ($col['price_bdt'] ?? '')));
+
+    $col['book_title'] = $title;
+    if ($author !== '') $col['author'] = $author;
+    if (empty($col['logo'])) $col['logo'] = 'uploads/books/samachar_logo.png';
+    if (empty($col['publisher'])) $col['publisher'] = 'মোঃ শাহ্ আলম সরকার';
+    if (empty($col['publishing_house'])) $col['publishing_house'] = 'সমাচার';
+    if (empty($col['address'])) $col['address'] = '৩৭ পি. কে. রায় রোড, বাংলাবাজার, ঢাকা';
+    if (empty($col['phones'])) $col['phones'] = ['০২-৪৭১১৬১৪৩', '০১৭৩৫-৬৭৪৬৫৭'];
+
+    $head = mb_substr((string)$plainText, 0, 5000, 'UTF-8');
+    if (trim($head) !== '') {
+        if (preg_match('/ISBN\s*[:：]?\s*([0-9০-৯][0-9০-৯\-\s]{7,25}[0-9০-৯])/iu', $head, $m)) {
+            $col['isbn'] = trim(seriesToAsciiDigits($m[1]));
+        }
+        if (preg_match('/US\s*\$\s*[:：]?\s*([0-9]+(?:\.[0-9]+)?)/i', $head, $m)) {
+            $col['price_usd'] = 'US $ : ' . $m[1];
+        }
+        if (preg_match('/মূল্য\s*[:：]?\s*([০-৯0-9]+\s*টাকা)/u', $head, $m)) {
+            $col['price_bdt'] = trim($m[1]);
+        } elseif ($price !== '') {
+            $col['price_bdt'] = str_replace('৳', 'টাকা', $price);
+        }
+
+        // প্রকাশকাল অংশ থেকে সংস্করণ তথ্য স্বয়ংক্রিয়ভাবে বের করা
+        if (preg_match('/প্রকাশকাল\s*(.+?)\s*(?:গ্রন্থস্বত্ব|প্রচ্ছদ|বর্ণবিন্যাস|পরিবেশক|মুদ্রণ|মূল্য)/us', $head, $em)) {
+            $edRaw = preg_split('/\r\n|\r|\n/', trim($em[1]));
+            $parsedEditions = [];
+            foreach ($edRaw as $line) {
+                $line = trim(preg_replace('/\s+/u', ' ', $line));
+                if ($line === '') continue;
+                if (preg_match('/^((?:প্রথম|দ্বিতীয়|দ্বিতীয়|তৃতীয়|তৃতীয়|চতুর্থ|পঞ্চম|ষষ্ঠ|সপ্তম|অষ্টম|নবম|দশম)\s*(?:সংস্করণ|প্রকাশ)(?:\s*\([^)]+\))?)[,ঃ:\s]*(.*)$/u', $line, $lm)) {
+                    $label = trim($lm[1]);
+                    $rest = trim($lm[2]);
+                    $note = '';
+                    if (preg_match('/(\([^)]+\))/u', $rest, $nm)) {
+                        $note = trim($nm[1]);
+                        $rest = trim(str_replace($nm[1], '', $rest));
+                    }
+                    $parsedEditions[] = ['label' => $label, 'date' => $rest, 'note' => $note];
+                } elseif (!empty($parsedEditions) && preg_match('/^\([^)]+\)$/u', $line)) {
+                    $lastIdx = count($parsedEditions) - 1;
+                    $parsedEditions[$lastIdx]['note'] = trim($parsedEditions[$lastIdx]['note'] . ' ' . $line);
+                }
+            }
+            if (!empty($parsedEditions)) {
+                $col['editions'] = $parsedEditions;
+            }
+        }
+    }
+
+    if (empty($col['price_bdt']) && $price !== '') {
+        $col['price_bdt'] = str_replace('৳', 'টাকা', $price);
+    }
+
+    return $col;
+}
+
+
 // নতুন বই যোগ: তথ্য index-এ, লেখা আলাদা ফাইলে
 function addBook($id, $meta, $chapters) {
     $books = loadBooks();
