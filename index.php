@@ -2,6 +2,7 @@
 require_once __DIR__ . '/auth.php';
 require_once __DIR__ . '/store.php';
 require_once __DIR__ . '/pay.php';
+require_once __DIR__ . '/site_ui.php';
 // স্বয়ংক্রিয়ভাবে ফোল্ডার এবং JSON ডাটাবেস তৈরি
 $dirs = ['uploads', 'uploads/covers', 'uploads/authors', 'uploads/papers', 'uploads/books'];
 foreach ($dirs as $dir) {
@@ -10,6 +11,9 @@ foreach ($dirs as $dir) {
 }
 $books = loadBooks();
 $trash = loadTrash();
+$dictCount = count(loadDictionary());
+$tablesCount = count(loadTables());
+$tafsirCount = count(loadTafsir());
 $message = '';
 
 // .doc / .docx ফাইল থেকে লেখা পড়ার হেল্পার ফাংশন
@@ -452,9 +456,46 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Mythoscopia - ১০০ বইয়ের মহাপরিকল্পনা</title>
+    <title>Mythoscopia — বই, ডিকশনারি, সারণী ও তাপসীর আর্কাইভ</title>
+    <?php renderSiteBaseStyles(); ?>
     <style>
-        <?= renderBookFontCss() ?>
+        /* হোমপেজ হিরো ও ৪টি ফরমেট হাব */
+        .site-hero {
+            background: linear-gradient(135deg, #0f172a 0%, #1e293b 65%, #273449 100%);
+            color: #fff; border-radius: 18px; padding: 26px 28px; margin-bottom: 24px;
+            border: 1px solid rgba(245, 158, 11, 0.35);
+            box-shadow: 0 12px 32px rgba(15, 23, 42, 0.14);
+        }
+        .site-hero-top {
+            display: flex; justify-content: space-between; align-items: center;
+            flex-wrap: wrap; gap: 16px; margin-bottom: 20px;
+        }
+        .site-hero h2 { margin: 0 0 6px; font-size: 25px; color: #fbbf24; }
+        .site-hero p { margin: 0; color: #cbd5e1; font-size: 14.5px; max-width: 720px; line-height: 1.55; }
+        .format-hub {
+            display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 14px;
+        }
+        .format-card {
+            background: rgba(255, 255, 255, 0.08);
+            border: 1px solid rgba(255, 255, 255, 0.14);
+            border-radius: 12px; padding: 15px 16px;
+            text-decoration: none; color: #fff;
+            transition: transform 0.18s ease, background 0.18s ease, border-color 0.18s ease;
+            display: flex; flex-direction: column; gap: 6px;
+        }
+        .format-card:hover {
+            transform: translateY(-3px);
+            background: rgba(245, 158, 11, 0.14);
+            border-color: rgba(251, 191, 36, 0.65);
+        }
+        .format-card-title { font-size: 16.5px; font-weight: bold; color: #fbbf24; display: flex; justify-content: space-between; align-items: center; }
+        .format-card-count { font-size: 12px; background: rgba(245, 158, 11, 0.22); color: #fde68a; padding: 2px 9px; border-radius: 999px; }
+        .format-card-desc { font-size: 13px; color: #cbd5e1; line-height: 1.45; }
+        .admin-studio-bar {
+            display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;
+            background: #fffbeb; border: 1px solid #fde68a; border-radius: 12px; padding: 12px 18px; margin-bottom: 18px;
+        }
+        .admin-studio-bar strong { color: #92400e; font-size: 15px; }
         * { box-sizing: border-box; }
         html { scroll-behavior: smooth; }
         body {
@@ -812,32 +853,56 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
 </head>
 <body>
 
-<header>
-    <div class="header-inner">
-        <div>
-            <h1>MYTHOSCOPIA</h1>
-            <small>মিথোলজি ও থিওলজি আর্কাইভ (১০০ বইয়ের প্রজেক্ট)</small>
-        </div>
-        <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
-            <?php $firstBookId = !empty($books) ? (array_key_first($books) ?: 'book_6b0656ef422e3') : 'book_6b0656ef422e3'; ?>
-            <a href="read.php?id=<?= urlencode($firstBookId) ?>&paper=default&view=public" class="btn btn-primary" style="text-decoration: none; background: #2563eb; color: #fff;">🌐 পাবলিক বুক ভিউয়ার</a>
-            <button class="btn btn-primary" onclick="toggleUpload()">▲/▼ আপলোড ফর্ম দেখুন বা লুকান</button>
-        </div>
-
-        <!-- নিরক্ষর পাঠকদের জন্য ভয়েস রিডিং বাটন -->
-        <div style="display: flex; gap: 8px; align-items: center;">
-            <button type="button" class="audio-btn-listen" onclick="startReadingBook()">🔊 শুনুন</button>
-            <button type="button" class="audio-btn-stop" onclick="stopReadingBook()">⏹ বন্ধ করুন</button>
-        </div>
-    </div>
-</header>
+<?php
+$extraHeaderBtn = isAdmin() ? '<button type="button" class="btn btn-primary" onclick="toggleUpload()">⚙️ অ্যাডমিন স্টুডিও</button>' : '';
+renderSiteHeader('home', $books, $extraHeaderBtn);
+$showAdminStudio = ($_SERVER['REQUEST_METHOD'] === 'POST');
+?>
 
 <div class="container">
     <?php if ($message): ?>
         <div class="alert"><?= $message ?></div>
     <?php endif; ?>
 
-    <!-- অ্যাডমিন বই আপলোড প্যানেল (এখন সরাসরি খোলা থাকবে) -->
+    <!-- ওয়েবসাইট হিরো ও ৪টি মূল ফরমেট হাব -->
+    <section class="site-hero">
+        <div class="site-hero-top">
+            <div>
+                <h2>মিথোস্কোপিডিয়া — ডিজিটাল গ্রন্থাগার ও গবেষণা ফরমেট স্টুডিও</h2>
+                <p>বই পড়া ও প্রকাশনার পাশাপাশি এখান থেকেই <b>ডিকশনারি</b>, <b>সারণী</b> এবং <b>তাপসীর</b> ফরমেট তৈরি, সম্পাদনা ও সংরক্ষণ করুন।</p>
+            </div>
+            <?php if (isAdmin()): ?>
+                <button type="button" class="btn btn-primary" onclick="toggleUpload()">⬆️ বই আপলোড ও স্টুডিও</button>
+            <?php endif; ?>
+        </div>
+        <div class="format-hub">
+            <a href="#bookList" class="format-card">
+                <div class="format-card-title"><span>📚 বইসমূহ</span><span class="format-card-count"><?= count($books) ?>টি</span></div>
+                <div class="format-card-desc">মূল গ্রন্থসমূহ, কাগজের টেক্সচার ও পাবলিক রিডার</div>
+            </a>
+            <a href="dictionary.php" class="format-card">
+                <div class="format-card-title"><span>📖 ডিকশনারি</span><span class="format-card-count"><?= $dictCount ?>টি</span></div>
+                <div class="format-card-desc">শ্বরবিজ্ঞান, আরবি, সংস্কৃত ও পৌরাণিক পরিভাষা কোষ</div>
+            </a>
+            <a href="tables.php" class="format-card">
+                <div class="format-card-title"><span>📊 সারণী</span><span class="format-card-count"><?= $tablesCount ?>টি</span></div>
+                <div class="format-card-desc">পৌরাণিক চরিত্রায়ন, সংখ্যা সূত্র ও তুলনামূলক চার্ট</div>
+            </a>
+            <a href="tafsir.php" class="format-card">
+                <div class="format-card-title"><span>📜 তাপসীর</span><span class="format-card-count"><?= $tafsirCount ?>টি</span></div>
+                <div class="format-card-desc">মূল পাঠ, অনুবাদ, শব্দার্থ ও বিস্তারিত তাপসীর</div>
+            </a>
+        </div>
+    </section>
+
+    <!-- অ্যাডমিন স্টুডিও (বই আপলোড, মেটাডেটা কালেক্টর ও পেমেন্ট যাচাই) -->
+    <div id="adminStudio" style="display:<?= $showAdminStudio ? 'block' : 'none' ?>;">
+        <div class="admin-studio-bar">
+            <strong>⚙️ অ্যাডমিন স্টুডিও (বই আপলোড, মেটাডেটা কালেক্টর ও পেমেন্ট)</strong>
+            <button type="button" class="btn btn-soft" onclick="toggleUpload()" style="padding:6px 12px; font-size:12.5px;">✕ বন্ধ করুন</button>
+        </div>
+
+    <!-- অ্যাডমিন বই আপলোড প্যানেল -->
     <div id="uploadPanel">
         <h2>নতুন বই, সম্পূর্ণ ফাইল ও ৫টি পড়ার কাগজ আপলোড ড্যাশবোর্ড</h2>
         <form method="POST" enctype="multipart/form-data">
@@ -1033,6 +1098,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
             </div>
         <?php endif; ?>
     </div>
+    </div><!-- /#adminStudio -->
 
     <!-- বইয়ের গ্রিড -->
     <section class="book-list-section">
@@ -1185,10 +1251,32 @@ const TRASH_BOOKS = <?= json_encode(array_map(function ($t) {
 let lastClearedFullBookFile = null;
 
 function toggleUpload() {
+    const studio = document.getElementById('adminStudio');
     const p = document.getElementById('uploadPanel');
-    p.style.display = (p.style.display === 'none' || p.style.display === '') ? 'block' : 'none';
-    if (p.style.display === 'block') p.scrollIntoView({behavior: 'smooth'});
+    if (studio) {
+        const opening = (studio.style.display === 'none' || studio.style.display === '');
+        studio.style.display = opening ? 'block' : 'none';
+        if (opening) {
+            if (p) p.style.display = 'block';
+            studio.scrollIntoView({behavior: 'smooth'});
+        }
+        return;
+    }
+    if (p) {
+        p.style.display = (p.style.display === 'none' || p.style.display === '') ? 'block' : 'none';
+        if (p.style.display === 'block') p.scrollIntoView({behavior: 'smooth'});
+    }
 }
+
+window.addEventListener('DOMContentLoaded', function () {
+    const h = window.location.hash;
+    if (h === '#uploadPanel' || h === '#metadataCollectorPanel' || h === '#paymentsPanel') {
+        const studio = document.getElementById('adminStudio');
+        if (studio) studio.style.display = 'block';
+        const target = document.querySelector(h);
+        if (target) target.scrollIntoView({ behavior: 'smooth' });
+    }
+});
 
 function openBook(id) {
     const book = BOOKS[id];
@@ -1671,5 +1759,6 @@ function exportCSV() {
     link.click();
 }
 </script>
+<?php renderSiteFooter(); ?>
 </body>
 </html>

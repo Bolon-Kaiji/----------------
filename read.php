@@ -914,13 +914,24 @@ function numberBookNotesInContent($content, $isHtml) {
                 if (preg_match('/\(\s*(?:তথ্যসূত্র|সূত্রতথ্য)/u', $plain)) {
                     $cites = extractInlineSutraCitations($plain);
                     if (!empty($cites)) {
-                        $tokens = preg_split('/(<[^>]+>)/u', $pHtml, -1, PREG_SPLIT_DELIM_CAPTURE);
+                        // আগে থেকে থাকা mw-inline-note-label স্প্যান খুলে নেওয়া যাতে বারবার সেভ করলে নেস্টিং না হয়
+                        $pClean = preg_replace('/<span\b[^>]*class="[^"]*\bmw-inline-note-label\b[^"]*"[^>]*>(.*?)<\/span>/su', '$1', $pHtml);
+                        $tokens = preg_split('/(<[^>]+>)/u', $pClean, -1, PREG_SPLIT_DELIM_CAPTURE);
                         $citeIdx = 0;
                         $seenOpenParen = false;
                         foreach ($tokens as $ti => $tok) {
                             if ($tok === '' || $tok[0] === '<') continue;
                             if ($citeIdx >= count($cites)) break;
-                            $tokens[$ti] = preg_replace_callback('/(\(\s*)?(?:তথ্যসূত্র|সূত্রতথ্য)(?:\s*[-\s]?(?:\([০-৯0-9]+\)|[০-৯0-9]+))?(\s*[ঃ:\-–])?/u', function ($mm) use (&$counters, &$noteIdx, &$citeIdx, $cites, &$seenOpenParen) {
+                            // পরের টেক্সট টোকেনে ইতিমধ্যে ঃ / : / ; / - / – আছে কি না দেখা
+                            $nextStartsWithSep = false;
+                            for ($ni = $ti + 1; $ni < count($tokens); $ni++) {
+                                if ($tokens[$ni] === '' || $tokens[$ni][0] === '<') continue;
+                                if (preg_match('/^\s*[ঃ:\-–;]/u', $tokens[$ni])) {
+                                    $nextStartsWithSep = true;
+                                }
+                                break;
+                            }
+                            $tokens[$ti] = preg_replace_callback('/(\(\s*)?(?:তথ্যসূত্র|সূত্রতথ্য)(?:\s*[-\s]?(?:\([০-৯0-9]+\)|[০-৯0-9]+))?(\s*[ঃ:\-–]+)?/u', function ($mm) use (&$counters, &$noteIdx, &$citeIdx, $cites, &$seenOpenParen, $nextStartsWithSep) {
                                 $hasParen = !empty($mm[1]);
                                 if (!$hasParen && !$seenOpenParen) {
                                     return $mm[0];
@@ -933,7 +944,12 @@ function numberBookNotesInContent($content, $isHtml) {
                                 $citeIdx++;
                                 $seenOpenParen = false;
                                 $label = 'সূত্রতথ্য (' . $numBn . ')';
-                                $sep = !empty($mm[2]) ? $mm[2] : ':';
+                                if (!empty($mm[2])) {
+                                    // একাধিক কোলন থাকলে একটিতে নামানো
+                                    $sep = preg_replace('/:{2,}/', ':', $mm[2]);
+                                } else {
+                                    $sep = $nextStartsWithSep ? '' : ':';
+                                }
                                 return ($mm[1] ?? '') . '<span id="' . $anchorId . '" class="mw-inline-note-label" style="font-weight:700;color:#0000CC;">' . htmlspecialchars($label, ENT_QUOTES, 'UTF-8') . '</span>' . $sep;
                             }, $tok);
                             if (preg_match('/\(\s*$/u', strip_tags($tok))) {
@@ -1268,7 +1284,7 @@ function extractBookNotes($plain, $book = []) {
             --wp-sidebar-w: clamp(210px, 20vw, 250px);
         }
         * { box-sizing: border-box; }
-        html { scroll-behavior: smooth; scroll-padding-top: calc(var(--mw-topbar-h, 96px) + 16px); width: 100%; max-width: 100%; overflow-x: clip; }
+        html { scroll-behavior: auto; scroll-padding-top: calc(var(--mw-topbar-h, 96px) + 16px); width: 100%; max-width: 100%; overflow-x: clip; }
         body {
             margin: 0;
             width: 100%;
@@ -2061,8 +2077,6 @@ function extractBookNotes($plain, $book = []) {
         }
         .mw-body h3 { font-size: 1.22rem; }
         .mw-body p { margin: 0 0 .5rem; line-height: 1.6; scroll-margin-top: calc(var(--mw-topbar-h, 96px) + 16px); text-align: justify; }
-        .mw-body > p, .mw-body > figure.mw-wiki-thumb { content-visibility: auto; contain-intrinsic-size: auto 48px; }
-        .mw-body > .mw-table-wrap { content-visibility: auto; contain-intrinsic-size: auto 240px; }
         .mw-body ul, .mw-body ol { margin: 0 0 1rem; padding-left: 1.6rem; line-height: 1.6; }
         .mw-body a { color: var(--wp-link); }
         .mw-body a:visited { color: var(--wp-link-visited); }

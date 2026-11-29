@@ -5,6 +5,9 @@ const BOOKS_INDEX = __DIR__ . '/books.json';
 const BOOKS_TRASH = __DIR__ . '/trash.json';
 const BOOKS_DATA_DIR = __DIR__ . '/bookdata';
 const FONTS_CONFIG = __DIR__ . '/fonts.json';
+const DICTIONARY_FILE = __DIR__ . '/dictionary.json';
+const TABLES_FILE = __DIR__ . '/tables.json';
+const TAFSIR_FILE = __DIR__ . '/tafsir.json';
 
 function storeWrite($file, $data) {
     $tmp = $file . '.tmp';
@@ -54,6 +57,27 @@ function loadTrash() {
 function saveTrash($trash) {
     storeWrite(BOOKS_TRASH, $trash);
 }
+
+function loadJsonCollection($file) {
+    storeInit();
+    if (!file_exists($file)) return [];
+    $data = json_decode(file_get_contents($file), true);
+    return is_array($data) ? $data : [];
+}
+
+function saveJsonCollection($file, $data) {
+    storeInit();
+    storeWrite($file, array_values($data));
+}
+
+function loadDictionary() { return loadJsonCollection(DICTIONARY_FILE); }
+function saveDictionary($items) { saveJsonCollection(DICTIONARY_FILE, $items); }
+
+function loadTables() { return loadJsonCollection(TABLES_FILE); }
+function saveTables($items) { saveJsonCollection(TABLES_FILE, $items); }
+
+function loadTafsir() { return loadJsonCollection(TAFSIR_FILE); }
+function saveTafsir($items) { saveJsonCollection(TAFSIR_FILE, $items); }
 
 function loadChapters($id) {
     $f = storeChaptersFile($id);
@@ -265,21 +289,25 @@ function extractColophonFromText($plainText, $fallbackColophon = [], $bookMeta =
     if (empty($col['phones'])) $col['phones'] = ['০২-৪৭১১৬১৪৩', '০১৭৩৫-৬৭৪৬৫৭'];
 
     $head = mb_substr((string)$plainText, 0, 5000, 'UTF-8');
+    // বাণী/কৃতজ্ঞতা/সূচিপত্র শুরুর পরের মূল লেখায় যেন কলোফোন খোঁজা না হয়
+    if (preg_match('/^(?:বাণী|কৃতজ্ঞতা|সূচি\s*পত্র|সূচী\s*পত্র)\b/mu', $head, $secM, PREG_OFFSET_CAPTURE)) {
+        $head = substr($head, 0, $secM[0][1]);
+    }
     if (trim($head) !== '') {
-        if (preg_match('/ISBN\s*[:：]?\s*([0-9০-৯][0-9০-৯\-\s]{7,25}[0-9০-৯])/iu', $head, $m)) {
+        if (preg_match('/^\s*ISBN\s*[:：]?\s*([0-9০-৯][0-9০-৯\-\s]{7,25}[0-9০-৯])/imu', $head, $m)) {
             $col['isbn'] = trim(seriesToAsciiDigits($m[1]));
         }
-        if (preg_match('/US\s*\$\s*[:：]?\s*([0-9]+(?:\.[0-9]+)?)/i', $head, $m)) {
+        if (preg_match('/^\s*US\s*\$\s*[:：]?\s*([0-9]+(?:\.[0-9]+)?)/im', $head, $m)) {
             $col['price_usd'] = 'US $ : ' . $m[1];
         }
-        if (preg_match('/মূল্য\s*[:：]?\s*([০-৯0-9]+\s*টাকা)/u', $head, $m)) {
+        if (preg_match('/^\s*মূল্য\s*[:：]?\s*([০-৯0-9]+\s*টাকা)/mu', $head, $m)) {
             $col['price_bdt'] = trim($m[1]);
-        } elseif ($price !== '') {
+        } elseif ($price !== '' && empty($col['price_bdt'])) {
             $col['price_bdt'] = str_replace('৳', 'টাকা', $price);
         }
 
         // প্রকাশক, প্রকাশনা প্রতিষ্ঠান, ঠিকানা ও ফোন
-        if (preg_match('/প্রকাশক\s+(.+?)\s*(?:ফোন|প্রকাশকাল|গ্রন্থস্বত্ব|প্রচ্ছদ|বর্ণবিন্যাস|পরিবেশক|মুদ্রণ|মূল্য)/us', $head, $pm)) {
+        if (preg_match('/^\s*প্রকাশক\s+(.+?)\s*(?:ফোন|প্রকাশকাল|গ্রন্থস্বত্ব|প্রচ্ছদ|বর্ণবিন্যাস|পরিবেশক|মুদ্রণ|মূল্য)/mus', $head, $pm)) {
             $pubLines = array_values(array_filter(array_map(function ($l) {
                 return trim(preg_replace('/\s+/u', ' ', $l));
             }, preg_split('/\r\n|\r|\n/', trim($pm[1]))), function ($l) { return $l !== ''; }));
@@ -295,7 +323,7 @@ function extractColophonFromText($plainText, $fallbackColophon = [], $bookMeta =
                 }
             }
         }
-        if (preg_match('/ফোন\s*[:：]?\s*([^\r\n]+)/u', $head, $phm)) {
+        if (preg_match('/^\s*ফোন\s*[:：]?\s*([^\r\n]+)/mu', $head, $phm)) {
             $phParts = preg_split('/[;,]+/u', trim($phm[1]));
             $phones = [];
             foreach ($phParts as $pp) {
@@ -306,7 +334,7 @@ function extractColophonFromText($plainText, $fallbackColophon = [], $bookMeta =
         }
 
         // প্রকাশকাল অংশ থেকে সংস্করণ তথ্য স্বয়ংক্রিয়ভাবে বের করা
-        if (preg_match('/প্রকাশকাল\s*(.+?)\s*(?:গ্রন্থস্বত্ব|প্রচ্ছদ|বর্ণবিন্যাস|পরিবেশক|মুদ্রণ|মূল্য)/us', $head, $em)) {
+        if (preg_match('/^\s*প্রকাশকাল\s*(.+?)\s*(?:গ্রন্থস্বত্ব|প্রচ্ছদ|বর্ণবিন্যাস|পরিবেশক|মুদ্রণ|মূল্য)/mus', $head, $em)) {
             $edRaw = preg_split('/\r\n|\r|\n/', trim($em[1]));
             $parsedEditions = [];
             foreach ($edRaw as $line) {
@@ -333,19 +361,19 @@ function extractColophonFromText($plainText, $fallbackColophon = [], $bookMeta =
 
         // ক্রেডিটসমূহ (গ্রন্থস্বত্ব, প্রচ্ছদ, বর্ণবিন্যাস, কম্পিউটার সেকশন, মুদ্রণ)
         $parsedCredits = [];
-        if (preg_match('/গ্রন্থস্বত্ব\s*[:：]?\s*([^\r\n]+)/u', $head, $cm)) {
+        if (preg_match('/^\s*গ্রন্থস্বত্ব\s*[:：]?\s*([^\r\n]+)/mu', $head, $cm)) {
             $parsedCredits[] = ['label' => 'গ্রন্থস্বত্ব', 'value' => trim(preg_replace('/\s+/u', ' ', $cm[1]))];
         }
-        if (preg_match('/প্রচ্ছদ\s*[:：]?\s*([^\r\n]+)/u', $head, $cm)) {
+        if (preg_match('/^\s*প্রচ্ছদ\s*[:：]?\s*([^\r\n]+)/mu', $head, $cm)) {
             $parsedCredits[] = ['label' => 'প্রচ্ছদ', 'value' => trim(preg_replace('/\s+/u', ' ', $cm[1]))];
         }
-        if (preg_match('/বর্ণবিন্যাস\s*[:：]?\s*([^\r\n]+)/u', $head, $cm)) {
+        if (preg_match('/^\s*বর্ণবিন্যাস\s*[:：]?\s*([^\r\n]+)/mu', $head, $cm)) {
             $parsedCredits[] = ['label' => 'বর্ণবিন্যাস', 'value' => trim(preg_replace('/\s+/u', ' ', $cm[1]))];
         }
-        if (preg_match('/কম্পিউটার\s+সেকশন[,ঃ:\s]+([^\r\n]+)/u', $head, $cm)) {
+        if (preg_match('/^\s*কম্পিউটার\s+সেকশন[,ঃ:\s]+([^\r\n]+)/mu', $head, $cm)) {
             $parsedCredits[] = ['label' => 'কম্পিউটার সেকশন', 'value' => trim(preg_replace('/\s+/u', ' ', $cm[1]))];
         }
-        if (preg_match('/মুদ্রণ\s*[:：]?\s*([^\r\n]+)/u', $head, $cm)) {
+        if (preg_match('/^\s*মুদ্রণ\s*[:：]?\s*([^\r\n]+)/mu', $head, $cm)) {
             $parsedCredits[] = ['label' => 'মুদ্রণ', 'value' => trim(preg_replace('/\s+/u', ' ', $cm[1]))];
         }
         if (!empty($parsedCredits)) {
@@ -353,7 +381,7 @@ function extractColophonFromText($plainText, $fallbackColophon = [], $bookMeta =
         }
 
         // পরিবেশক
-        if (preg_match('/পরিবেশক\s+(.+?)\s*(?:মুদ্রণ|মূল্য|US\s*\$|ISBN)/us', $head, $dm)) {
+        if (preg_match('/^\s*পরিবেশক\s+(.+?)\s*(?:মুদ্রণ|মূল্য|US\s*\$|ISBN)/mus', $head, $dm)) {
             $distBlock = trim(preg_replace('/\s+/u', ' ', $dm[1]));
             if ($distBlock !== '') {
                 $parsedDist = [];
