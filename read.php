@@ -224,7 +224,7 @@ $srcChapFile = storeChaptersFile($id);
 $srcMtime = file_exists($srcChapFile) ? (int)filemtime($srcChapFile) : 0;
 $srcSize = file_exists($srcChapFile) ? (int)filesize($srcChapFile) : 0;
 $refsHash = md5(json_encode($book['references'] ?? [], JSON_UNESCAPED_UNICODE));
-$renderCacheVer = 6;
+$renderCacheVer = 8;
 $citeMap = [];
 $cacheMetaFile = BOOKS_DATA_DIR . '/' . $safeId . '_render_c' . $chapIdx . '_f1.meta.json';
 $cacheBodyFile = BOOKS_DATA_DIR . '/' . $safeId . '_render_c' . $chapIdx . '_f1.body.html';
@@ -270,7 +270,9 @@ if (!$cacheHit) {
     // সূচিপত্র (বইয়ের প্রথম অধ্যায়ের ভেতর থেকে)
     $plain0 = $chapters[0]['plain'] ?? strip_tags($chapters[0]['content'] ?? '');
     $toc = parseBookToc($plain0);
-    $appendixCandidates = [
+    // বইয়ের সূচিপত্রের "তথ্যসূত্র (References)" অংশে যা আছে সেটাই পরিশিষ্ট তালিকা; না থাকলে পরিচিত শিরোনাম খোঁজা
+    $appendixToc = splitTocReferences($toc);
+    $appendixCandidates = empty($appendixToc) ? [
         'ব্যবহৃত সঙ্কেতাদি',
         'পৌরাণিক ৪০ মূলক সংখ্যার সারণী',
         'শ্বরবিজ্ঞান বিষয়ক শব্দসংক্ষেপ',
@@ -287,9 +289,8 @@ if (!$cacheHit) {
         'বলন বিষয়ক গ্রন্থ',
         'লালন বিষয়ক গ্রন্থ',
         'বৈদিক সঙ্কেত',
-    ];
-    $appendixToc = [];
-    if ($plain0 !== '') {
+    ] : [];
+    if (empty($appendixToc) && $plain0 !== '') {
         $plain0Norm = normBnToc($plain0);
         foreach ($appendixCandidates as $cand) {
             if (mb_strpos($plain0Norm, normBnToc(tocKey($cand))) !== false) {
@@ -550,6 +551,30 @@ function parseBookToc($content) {
     return $chapters;
 }
 
+// বইয়ের নিজস্ব সূচিপত্রে থাকা "তথ্যসূত্র (References)" অংশ আলাদা করা — অংশটি অধ্যায়ের উপশিরোনাম থেকে সরিয়ে তার তালিকা ফেরত দেয়
+function splitTocReferences(&$toc) {
+    $headRe = '/^(?:তথ্যসূত্র|সূত্রতথ্য|References?|পরিশিষ্ট|Appendix)\s*(?:\((?:References?|Appendix|তথ্যসূত্র|পরিশিষ্ট)[^)]*\))?\s*[:ঃ]?$/iu';
+    $enRe = '/^\(\s*(?:References?|Appendix)[^)]*\)$/iu';
+    $ci = count($toc) - 1;
+    if ($ci < 0) return [];
+    $subs = $toc[$ci]['subs'] ?? [];
+    foreach ($subs as $si => $sub) {
+        $t = trim(preg_replace('/\s+/u', ' ', (string)$sub));
+        if (!preg_match($headRe, $t)) continue;
+        $items = [];
+        foreach (array_slice($subs, $si + 1) as $it) {
+            $it = trim(preg_replace('/\s+/u', ' ', (string)$it));
+            if ($it === '' || preg_match($enRe, $it)) continue;
+            $it = preg_replace('/^[০-৯0-9]+\s*[\.\)]\s*/u', '', $it);
+            if ($it !== '') $items[] = $it;
+        }
+        if (empty($items)) return [];
+        $toc[$ci]['subs'] = array_slice($subs, 0, $si);
+        return $items;
+    }
+    return [];
+}
+
 // সূচিপত্রের শেষে একটি মার্কার বসানো (ক্লায়েন্ট-সাইড স্ক্রলের সূচনাবিন্দু)
 function injectBodyStartMarker($content) {
     $nl = (strpos($content, "\r\n") !== false) ? "\r\n" : "\n";
@@ -669,6 +694,50 @@ function findTocPara(&$paras, $key, $startIdx, $endIdx) {
     return -1;
 }
 
+// প্রদত্ত অনুচ্ছেদ-সূচকগুলোর মধ্যে শেষ দিক থেকে সূচির শিরোনাম খোঁজা (পরিশিষ্ট বইয়ের শেষে থাকে বলে)
+function findTocParaLast(&$paras, $key, $idxList, $loose = false) {
+    $kn = tocNormCmp($key);
+    if (mb_strlen($kn) < 2 || empty($idxList)) return -1;
+    $rev = array_reverse($idxList);
+    foreach ($rev as $pi) {
+        if ($paras[$pi]['len'] <= 120 && $paras[$pi]['cmp'] === $kn) return $pi;
+    }
+    if (mb_strlen($kn) >= 4) {
+        foreach ($rev as $pi) {
+            if ($paras[$pi]['len'] <= 120 && mb_strpos($paras[$pi]['cmp'], $kn) === 0) return $pi;
+        }
+    }
+    foreach ($rev as $pi) {
+        $pn = $paras[$pi]['cmp'];
+        if ($paras[$pi]['len'] <= 100 && mb_strlen($pn) >= 5 && mb_strpos($kn, $pn) === 0) return $pi;
+    }
+    $sigWords = [];
+    foreach (preg_split('/\s+/u', tocKey($key), -1, PREG_SPLIT_NO_EMPTY) as $w) {
+        if (mb_strlen($w) >= 3) $sigWords[] = mb_substr($w, 0, 4);
+    }
+    if (empty($sigWords)) return -1;
+    foreach ($rev as $pi) {
+        if ($paras[$pi]['len'] > 100) continue;
+        $allOk = true;
+        foreach ($sigWords as $sw) {
+            if (mb_strpos($paras[$pi]['rawNorm'], $sw) === false) { $allOk = false; break; }
+        }
+        if ($allOk) return $pi;
+    }
+    // শিথিল মিল: সূচি ও মূল লেখায় শব্দ সামান্য ভিন্ন হলে (যেমন প্রতিবর্ণীকরণ বনাম লিপ্যন্তর)
+    if ($loose && count($sigWords) >= 3) {
+        foreach ($rev as $pi) {
+            if ($paras[$pi]['len'] > 150) continue;
+            $hit = 0;
+            foreach ($sigWords as $sw) {
+                if (mb_strpos($paras[$pi]['rawNorm'], $sw) !== false) $hit++;
+            }
+            if ($hit / count($sigWords) >= 0.75) return $pi;
+        }
+    }
+    return -1;
+}
+
 // অধ্যায়ের শুরুতে নান্দনিক হেডিং ব্যানার ও উপশিরোনামে আইডি/ক্লাস বসানো
 function decorateChapterHeadings($html, $toc, $appendixToc = []) {
     $html = (string)$html;
@@ -700,6 +769,7 @@ function decorateChapterHeadings($html, $toc, $appendixToc = []) {
             'rawNorm' => normBnToc($txt),
             'len' => mb_strlen($txt),
             'cmp' => tocNormCmp($txt),
+            'center' => (bool)preg_match('/text-align\s*:\s*center/i', substr($pHtml, 0, strpos($pHtml, '>') + 1)),
         ];
     }
     $nParas = count($paras);
@@ -776,22 +846,28 @@ function decorateChapterHeadings($html, $toc, $appendixToc = []) {
         }
     }
 
-    // পরিশিষ্ট শিরোনামসমূহ চিহ্নিত করা
+    // পরিশিষ্ট শিরোনামসমূহ চিহ্নিত করা — বইয়ের শেষ থেকে উল্টো ক্রমে খোঁজা, যাতে অধ্যায়ের ভুল অবস্থান বা
+    // লেখার মাঝের একই নামের অনুচ্ছেদ পরিশিষ্টের লিংক নষ্ট না করে; কেন্দ্রিক (শিরোনাম-সদৃশ) অনুচ্ছেদ অগ্রাধিকার পায়
     if (!empty($appendixToc)) {
-        $lastChapPos = 0;
-        for ($k = count($toc) - 1; $k >= 0; $k--) {
-            if (($chapPos[$k] ?? -1) >= 0) { $lastChapPos = $chapPos[$k]; break; }
-        }
-        $appCur = $lastChapPos;
-        foreach ($appendixToc as $ai => $appTitle) {
-            $ap = findTocPara($paras, $appTitle, $appCur, $nParas);
-            if ($ap >= 0) {
-                $appCur = $ap + 1;
-                if (!isset($markedParas[$ap])) {
-                    $markedParas[$ap] = true;
-                    $insertAt = $paras[$ap]['off'] + $paras[$ap]['tagEnd'] - 1;
-                    $edits[] = ['off' => $insertAt, 'text' => ' id="toc-app-' . $ai . '" class="mw-sub-title"'];
-                }
+        $appEnd = $nParas;
+        $appTitles = array_values($appendixToc);
+        for ($ai = count($appTitles) - 1; $ai >= 0; $ai--) {
+            $centerIdx = [];
+            $allIdx = [];
+            for ($pi = 0; $pi < $appEnd; $pi++) {
+                $allIdx[] = $pi;
+                if ($paras[$pi]['center']) $centerIdx[] = $pi;
+            }
+            $ap = findTocParaLast($paras, $appTitles[$ai], $centerIdx, true);
+            if ($ap < 0) $ap = findTocParaLast($paras, $appTitles[$ai], $allIdx);
+            if ($ap < 0) continue;
+            $appEnd = $ap;
+            if (!isset($markedParas[$ap])) {
+                $markedParas[$ap] = true;
+                $insertAt = $paras[$ap]['off'] + $paras[$ap]['tagEnd'] - 1;
+                $edits[] = ['off' => $insertAt, 'text' => ' id="toc-app-' . $ai . '" class="mw-sub-title"'];
+            } else {
+                $edits[] = ['off' => $paras[$ap]['off'] + $paras[$ap]['tagEnd'], 'text' => '<span id="toc-app-' . $ai . '"></span>'];
             }
         }
     }
@@ -833,6 +909,8 @@ function decorateChapterHeadings($html, $toc, $appendixToc = []) {
 // সূচিপত্রের শিরোনাম থেকে লেখার ভেতরে খোঁজার উপযোগী কী
 function tocKey($t) {
     $t = normBnToc($t);
+    // বহুস্তর ক্রমিক নম্বর, যেমন "(২.১.০) " বা "২.২.৩.০. "
+    $t = preg_replace('/^\s*\(?[০-৯0-9]+(?:\.[০-৯0-9]+)+\.?\)?\s*/u', '', $t);
     $t = preg_replace('/^\s*[০-৯0-9]+(?:\/[০-৯0-9]+)?\s*[\.\)]\s*/u', '', $t);
     $t = preg_replace('/^\s*[০-৯0-9]+\s+(?=[^\s০-৯0-9])/u', '', $t);
     $t = str_replace("\t", ' ', $t);
@@ -1717,6 +1795,11 @@ function renderNoteBodyWithCites($body, $citeMap) {
             color: var(--wp-link);
             text-decoration: underline;
         }
+        .mw-toc-appendix-head {
+            padding: 10px 9px 4px; font-size: 14px; font-weight: 700; color: var(--wp-muted);
+            border-top: 1px solid var(--wp-border-soft); margin-top: 6px;
+        }
+        .mw-toc-appendix-sub .mw-toc-link.mw-toc-appendix { padding-left: 38px; font-size: 13px; }
         .mw-caret {
             flex: none; width: 1.2em; height: 1.2em; border: 0; background: none; cursor: pointer;
             color: var(--wp-muted); font-size: 15px; line-height: 1; padding: 0;
@@ -1852,6 +1935,111 @@ function renderNoteBodyWithCites($body, $citeMap) {
             font-weight: 600;
             white-space: nowrap;
         }
+        /* ---------- Word-এর মতো টেবিল ড্রপডাউন ---------- */
+        .mw-tbl-dd { position: relative; display: inline-flex; }
+        .mw-tbl-caret { font-size: 11px; opacity: .7; }
+        .mw-tbl-menu {
+            display: none;
+            position: absolute;
+            top: calc(100% + 4px);
+            left: 0;
+            z-index: 60;
+            width: 262px;
+            background: #fff;
+            color: #0f172a;
+            border: 1px solid #c8c8c8;
+            border-radius: 6px;
+            box-shadow: 0 10px 28px rgba(15, 23, 42, .22);
+            padding: 0 0 6px;
+            font-size: 14.5px;
+        }
+        .mw-tbl-dd.open .mw-tbl-menu { display: block; }
+        .mw-tbl-menu-title {
+            background: #f1f1f1;
+            color: #444;
+            font-weight: 700;
+            font-size: 13px;
+            padding: 6px 10px;
+            border-bottom: 1px solid #e2e2e2;
+        }
+        .mw-tbl-grid {
+            display: grid;
+            grid-template-columns: repeat(10, 20px);
+            gap: 3px;
+            padding: 8px 10px;
+        }
+        .mw-tbl-grid span {
+            width: 20px;
+            height: 20px;
+            border: 1px solid #8a8a8a;
+            background: #fff;
+            cursor: pointer;
+            box-sizing: border-box;
+        }
+        .mw-tbl-grid span.on { background: #fde8c8; border-color: #e07b00; }
+        .mw-tbl-sep { height: 1px; background: #e2e2e2; margin: 4px 0; }
+        .mw-tbl-item {
+            position: relative;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            width: 100%;
+            border: 0;
+            background: transparent;
+            color: inherit;
+            font: inherit;
+            text-align: left;
+            padding: 6px 12px;
+            cursor: pointer;
+        }
+        .mw-tbl-item:hover, .mw-tbl-item:focus-within { background: #e5e5e5; }
+        .mw-tbl-ic { width: 18px; text-align: center; font-weight: 700; color: #2563eb; }
+        .mw-tbl-arrow { margin-left: auto; font-size: 12px; }
+        .mw-tbl-danger { color: #b91c1c; }
+        .mw-tbl-row2 { display: grid; grid-template-columns: 1fr 1fr; }
+        .mw-tbl-row2 .mw-tbl-item { font-size: 13px; padding: 5px 10px; }
+        .mw-tbl-sub {
+            display: none;
+            position: absolute;
+            left: 100%;
+            top: -1px;
+            width: 230px;
+            background: #fff;
+            border: 1px solid #c8c8c8;
+            border-radius: 6px;
+            box-shadow: 0 10px 28px rgba(15, 23, 42, .22);
+            padding-bottom: 4px;
+        }
+        .mw-tbl-has-sub:hover > .mw-tbl-sub, .mw-tbl-has-sub:focus-within > .mw-tbl-sub { display: block; }
+        .mw-tbl-modal-bg {
+            position: fixed;
+            inset: 0;
+            z-index: 10050;
+            background: rgba(15, 23, 42, .45);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 16px;
+        }
+        .mw-tbl-modal {
+            background: #fff;
+            color: #0f172a;
+            border-radius: 10px;
+            width: min(520px, 100%);
+            max-height: 90vh;
+            overflow: auto;
+            box-shadow: 0 20px 50px rgba(0, 0, 0, .3);
+            padding: 18px 20px;
+            font-size: 15px;
+        }
+        .mw-tbl-modal h3 { margin: 0 0 12px; font-size: 18px; }
+        .mw-tbl-modal label { display: flex; align-items: center; gap: 8px; margin: 8px 0; }
+        .mw-tbl-modal input[type="number"], .mw-tbl-modal select { width: 110px; height: 34px; padding: 0 8px; border: 1px solid #cbd5e1; border-radius: 6px; font: inherit; }
+        .mw-tbl-modal textarea { width: 100%; min-height: 160px; box-sizing: border-box; border: 1px solid #cbd5e1; border-radius: 6px; padding: 8px; font: 14px/1.5 monospace; }
+        .mw-tbl-modal .mw-tbl-hint { color: #64748b; font-size: 13px; margin: 4px 0 8px; }
+        .mw-tbl-modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+        .mw-tbl-modal-actions button { height: 36px; padding: 0 16px; border-radius: 6px; border: 1px solid #cbd5e1; background: #f8fafc; font: inherit; cursor: pointer; }
+        .mw-tbl-modal-actions button.primary { background: var(--accent, #2563eb); border-color: var(--accent, #2563eb); color: #fff; }
         .mw-tb-select {
             height: 38px;
             padding: 0 9px;
@@ -2877,8 +3065,9 @@ function renderNoteBodyWithCites($body, $citeMap) {
                 <?php endforeach; ?>
             <?php endif; ?>
             <?php if (!empty($appendixToc)): ?>
+                <li class="mw-toc-appendix-head">তথ্যসূত্র (References)</li>
                 <?php foreach ($appendixToc as $ai => $appTitle): ?>
-                    <li class="mw-toc-appendix-item">
+                    <li class="mw-toc-appendix-item<?= preg_match('/^\(?[০-৯0-9]+(?:\.[০-৯0-9]+)+\)?\s/u', $appTitle) ? ' mw-toc-appendix-sub' : '' ?>">
                         <a href="#toc-app-<?= $ai ?>" class="mw-toc-link mw-toc-appendix" data-target="toc-app-<?= $ai ?>" data-appendix="1" data-key="<?= htmlspecialchars(tocKey($appTitle)) ?>" onclick="return scrollToToc(this)"><?= htmlspecialchars($appTitle) ?></a>
                     </li>
                 <?php endforeach; ?>
@@ -3059,7 +3248,42 @@ function renderNoteBodyWithCites($body, $citeMap) {
             <button type="button" class="mw-tb-btn" onmousedown="event.preventDefault()" onclick="insertEdLink()" title="লিংক যুক্ত করুন">🔗</button>
             <button type="button" class="mw-tb-btn" onmousedown="event.preventDefault()" onclick="execEd('unlink')" title="লিংক সরান">⛓️‍💥</button>
             <button type="button" class="mw-tb-btn" onmousedown="event.preventDefault()" onclick="insertEdImage()" title="ছবি যুক্ত করুন">🖼️</button>
-            <button type="button" class="mw-tb-btn" onmousedown="event.preventDefault()" onclick="insertEdTable()" title="টেবিল যুক্ত করুন">⊞</button>
+            <div class="mw-tbl-dd" id="mwTblDd">
+                <button type="button" class="mw-tb-btn" id="mwTblBtn" onmousedown="event.preventDefault(); saveEditorSelection();" onclick="toggleTableMenu(event)" title="টেবিল (Word-এর মতো)" aria-haspopup="true" aria-expanded="false">⊞ <span class="mw-tbl-caret">▾</span></button>
+                <div class="mw-tbl-menu" id="mwTblMenu" role="menu" onmousedown="if (!event.target.closest('input, textarea, select, label')) event.preventDefault()">
+                    <div class="mw-tbl-menu-title" id="mwTblGridLabel">টেবিল যুক্ত করুন</div>
+                    <div class="mw-tbl-grid" id="mwTblGrid"></div>
+                    <div class="mw-tbl-sep"></div>
+                    <button type="button" class="mw-tbl-item" onclick="openTableDialog('insert')"><span class="mw-tbl-ic">▦</span>টেবিল যুক্ত করুন...</button>
+                    <button type="button" class="mw-tbl-item" onclick="openTableDialog('convert')"><span class="mw-tbl-ic">⇄</span>লেখাকে টেবিলে রূপান্তর...</button>
+                    <button type="button" class="mw-tbl-item" onclick="openTableDialog('paste')"><span class="mw-tbl-ic" style="color:#16a34a;">X</span>Excel / স্প্রেডশিট থেকে পেস্ট...</button>
+                    <div class="mw-tbl-item mw-tbl-has-sub" tabindex="0"><span class="mw-tbl-ic">▤</span>দ্রুত টেবিল (Quick Tables)<span class="mw-tbl-arrow">▸</span>
+                        <div class="mw-tbl-sub">
+                            <div class="mw-tbl-menu-title">বিল্ট-ইন</div>
+                            <button type="button" class="mw-tbl-item" onclick="insertQuickTable('simple')">সাধারণ টেবিল (শিরোনামসহ)</button>
+                            <button type="button" class="mw-tbl-item" onclick="insertQuickTable('striped')">ডোরাকাটা তালিকা</button>
+                            <button type="button" class="mw-tbl-item" onclick="insertQuickTable('keyvalue')">দুই কলাম (বিষয় — বিবরণ)</button>
+                            <button type="button" class="mw-tbl-item" onclick="insertQuickTable('matrix')">ম্যাট্রিক্স</button>
+                            <button type="button" class="mw-tbl-item" onclick="insertQuickTable('numbered')">ক্রমিক নম্বরসহ তালিকা</button>
+                            <button type="button" class="mw-tbl-item" onclick="insertQuickTable('calendar')">ক্যালেন্ডার</button>
+                            <button type="button" class="mw-tbl-item" onclick="insertQuickTable('tabular')">সারণি (মোট সারিসহ)</button>
+                        </div>
+                    </div>
+                    <div class="mw-tbl-sep"></div>
+                    <div class="mw-tbl-menu-title">কার্সর যে টেবিলে আছে</div>
+                    <button type="button" class="mw-tbl-item" onclick="tableAction('fix')"><span class="mw-tbl-ic">🛠</span>ভাঙা টেবিল ঠিক করুন</button>
+                    <div class="mw-tbl-row2">
+                        <button type="button" class="mw-tbl-item" onclick="tableAction('rowAbove')">↑ সারি উপরে</button>
+                        <button type="button" class="mw-tbl-item" onclick="tableAction('rowBelow')">↓ সারি নিচে</button>
+                        <button type="button" class="mw-tbl-item" onclick="tableAction('colLeft')">← কলাম বামে</button>
+                        <button type="button" class="mw-tbl-item" onclick="tableAction('colRight')">→ কলাম ডানে</button>
+                        <button type="button" class="mw-tbl-item" onclick="tableAction('delRow')">✕ সারি মুছুন</button>
+                        <button type="button" class="mw-tbl-item" onclick="tableAction('delCol')">✕ কলাম মুছুন</button>
+                    </div>
+                    <button type="button" class="mw-tbl-item" onclick="tableAction('toText')"><span class="mw-tbl-ic">⇆</span>টেবিলকে লেখায় রূপান্তর</button>
+                    <button type="button" class="mw-tbl-item mw-tbl-danger" onclick="tableAction('delTable')"><span class="mw-tbl-ic">🗑</span>পুরো টেবিল মুছুন</button>
+                </div>
+            </div>
             <button type="button" class="mw-tb-btn" onmousedown="event.preventDefault()" onclick="execEd('insertHorizontalRule')" title="অনুভূমিক রেখা">―</button>
             <button type="button" class="mw-tb-btn" onmousedown="event.preventDefault()" onclick="execEd('removeFormat')" title="ফরম্যাটিং মুছুন">🧹</button>
         </div>
@@ -5856,27 +6080,570 @@ function insertEdImage() {
     saveEditorSelection();
 }
 
-function insertEdTable() {
-    if (!ensureEditMode()) return;
-    var rows = parseInt(window.prompt('কতটি সারি (Rows)?', '3'), 10);
-    var cols = parseInt(window.prompt('কতটি কলাম (Columns)?', '3'), 10);
-    if (!rows || !cols || rows < 1 || cols < 1) return;
-    rows = Math.min(rows, 20);
-    cols = Math.min(cols, 12);
+/* ---------- Word-এর মতো টেবিল টুল ---------- */
+var MW_TBL_CELL_STYLE = 'border:1px solid #cbd5e1; padding:6px 10px; vertical-align:top;';
+var MW_TBL_HEAD_STYLE = MW_TBL_CELL_STYLE + ' background:#f1f5f9; font-weight:700;';
+var MW_BN_DIGITS = ['০', '১', '২', '৩', '৪', '৫', '৬', '৭', '৮', '৯'];
+
+function mwBnNum(n) {
+    return String(n).replace(/\d/g, function (d) { return MW_BN_DIGITS[+d]; });
+}
+
+function mwEscHtml(s) {
+    return String(s == null ? '' : s)
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+/* data: 2D array; opts: {header, striped, boldLastRow, firstColHead} */
+function mwBuildTableHtml(data, opts) {
+    opts = opts || {};
+    var cols = 0;
+    data.forEach(function (row) { cols = Math.max(cols, row.length); });
+    if (!data.length || !cols) return '';
     var html = '<table style="width:100%; border-collapse:collapse; margin:12px 0;"><tbody>';
-    for (var r = 0; r < rows; r++) {
-        html += '<tr>';
+    data.forEach(function (row, r) {
+        var isHead = !!opts.header && r === 0;
+        var isLast = !!opts.boldLastRow && r === data.length - 1;
+        var trStyle = (opts.striped && !isHead && r % 2 === 0) ? ' style="background:#f8fafc;"' : '';
+        html += '<tr' + trStyle + '>';
         for (var c = 0; c < cols; c++) {
-            var tag = r === 0 ? 'th' : 'td';
-            html += '<' + tag + ' style="border:1px solid #cbd5e1; padding:6px 10px;">' + (r === 0 ? 'শিরোনাম' : 'তথ্য') + '</' + tag + '>';
+            var txt = row[c] != null ? String(row[c]) : '';
+            var useTh = isHead || (opts.firstColHead && c === 0);
+            var tag = useTh ? 'th' : 'td';
+            var style = useTh ? MW_TBL_HEAD_STYLE : MW_TBL_CELL_STYLE;
+            if (isLast) style += ' font-weight:700; border-top:2px solid #64748b;';
+            html += '<' + tag + ' style="' + style + '">' + (txt.trim() ? mwEscHtml(txt) : '<br>') + '</' + tag + '>';
         }
         html += '</tr>';
-    }
-    html += '</tbody></table><p><br></p>';
+    });
+    return html + '</tbody></table><p><br></p>';
+}
+
+function mwInsertTableHtml(html, range) {
+    if (!html || !ensureEditMode()) return;
+    if (range) _savedEdRange = range;
     restoreEditorSelection();
     document.execCommand('insertHTML', false, html);
     window._mwDirty = true;
     saveEditorSelection();
+    closeTableMenu();
+}
+
+function mwEmptyGrid(rows, cols, header) {
+    var data = [];
+    for (var r = 0; r < rows; r++) {
+        var row = [];
+        for (var c = 0; c < cols; c++) row.push(header && r === 0 ? 'শিরোনাম ' + mwBnNum(c + 1) : '');
+        data.push(row);
+    }
+    return data;
+}
+
+function insertEdTable(rows, cols, header) {
+    rows = Math.max(1, Math.min(parseInt(rows, 10) || 3, 60));
+    cols = Math.max(1, Math.min(parseInt(cols, 10) || 3, 20));
+    mwInsertTableHtml(mwBuildTableHtml(mwEmptyGrid(rows, cols, header !== false), { header: header !== false }));
+}
+
+/* ---- ড্রপডাউন ও গ্রিড ---- */
+function buildTableGridPicker() {
+    var grid = document.getElementById('mwTblGrid');
+    if (!grid || grid.childElementCount) return;
+    var ROWS = 8, COLS = 10;
+    var label = document.getElementById('mwTblGridLabel');
+    for (var r = 1; r <= ROWS; r++) {
+        for (var c = 1; c <= COLS; c++) {
+            var s = document.createElement('span');
+            s.dataset.r = r;
+            s.dataset.c = c;
+            grid.appendChild(s);
+        }
+    }
+    function paint(rr, cc) {
+        grid.querySelectorAll('span').forEach(function (s) {
+            s.classList.toggle('on', +s.dataset.r <= rr && +s.dataset.c <= cc);
+        });
+        if (label) label.textContent = rr ? (mwBnNum(cc) + ' × ' + mwBnNum(rr) + ' টেবিল') : 'টেবিল যুক্ত করুন';
+    }
+    grid.addEventListener('mouseover', function (e) {
+        var s = e.target.closest('span');
+        if (s) paint(+s.dataset.r, +s.dataset.c);
+    });
+    grid.addEventListener('mouseleave', function () { paint(0, 0); });
+    grid.addEventListener('click', function (e) {
+        var s = e.target.closest('span');
+        if (!s) return;
+        insertEdTable(+s.dataset.r, +s.dataset.c, true);
+        paint(0, 0);
+    });
+}
+
+function toggleTableMenu(e) {
+    if (e) e.stopPropagation();
+    var dd = document.getElementById('mwTblDd');
+    if (!dd) return;
+    if (dd.classList.contains('open')) { closeTableMenu(); return; }
+    buildTableGridPicker();
+    dd.classList.add('open');
+    document.getElementById('mwTblBtn').setAttribute('aria-expanded', 'true');
+    var menu = document.getElementById('mwTblMenu');
+    menu.style.left = '0';
+    menu.style.right = 'auto';
+    var rect = menu.getBoundingClientRect();
+    if (rect.right > window.innerWidth - 8) {
+        menu.style.left = 'auto';
+        menu.style.right = '0';
+    }
+    var sub = menu.querySelector('.mw-tbl-sub');
+    if (sub) {
+        var openLeft = menu.getBoundingClientRect().right + 240 > window.innerWidth;
+        sub.style.left = openLeft ? 'auto' : '100%';
+        sub.style.right = openLeft ? '100%' : 'auto';
+    }
+}
+
+function closeTableMenu() {
+    var dd = document.getElementById('mwTblDd');
+    if (!dd || !dd.classList.contains('open')) return;
+    dd.classList.remove('open');
+    var btn = document.getElementById('mwTblBtn');
+    if (btn) btn.setAttribute('aria-expanded', 'false');
+}
+
+document.addEventListener('mousedown', function (e) {
+    var dd = document.getElementById('mwTblDd');
+    if (dd && dd.classList.contains('open') && !dd.contains(e.target)) closeTableMenu();
+});
+document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') closeTableMenu();
+});
+
+/* ---- লেখা থেকে টেবিল ---- */
+function mwParseTextToRows(text, sep) {
+    var lines = String(text || '').replace(/\r\n?/g, '\n').replace(/\u00a0/g, ' ').split('\n')
+        .filter(function (l) { return l.trim() !== ''; });
+    if (!lines.length) return [];
+    if (sep === 'auto') {
+        var joined = lines.join('\n');
+        if (joined.indexOf('\t') !== -1) sep = 'tab';
+        else if (lines.filter(function (l) { return l.indexOf('|') !== -1; }).length >= Math.ceil(lines.length / 2)) sep = 'pipe';
+        else if (lines.filter(function (l) { return / {2,}/.test(l.trim()); }).length >= Math.ceil(lines.length / 2)) sep = 'spaces';
+        else if (lines.filter(function (l) { return l.indexOf(',') !== -1; }).length === lines.length) sep = 'comma';
+        else sep = 'spaces';
+    }
+    var rows = [];
+    lines.forEach(function (l) {
+        var cells;
+        if (sep === 'tab') cells = l.split('\t');
+        else if (sep === 'pipe') {
+            var t = l.trim();
+            if (/^\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?$/.test(t)) return; // markdown separator line
+            t = t.replace(/^\|/, '').replace(/\|$/, '');
+            cells = t.split('|');
+        } else if (sep === 'comma') cells = l.split(',');
+        else if (sep === 'semicolon') cells = l.split(';');
+        else if (sep === 'spaces') cells = l.trim().split(/ {2,}|\t+/);
+        else cells = l.split(sep);
+        rows.push(cells.map(function (c) { return c.trim(); }));
+    });
+    return rows;
+}
+
+function mwSelectionText(range) {
+    if (!range || range.collapsed) return '';
+    var holder = document.createElement('div');
+    holder.style.cssText = 'position:fixed; left:-99999px; top:0; white-space:pre-wrap;';
+    holder.appendChild(range.cloneContents());
+    holder.querySelectorAll('td, th').forEach(function (cell) {
+        if (cell.nextElementSibling) cell.appendChild(document.createTextNode('\t'));
+    });
+    document.body.appendChild(holder);
+    var txt = holder.innerText;
+    holder.remove();
+    return txt;
+}
+
+/* ---- ডায়ালগ ---- */
+function openTableDialog(kind) {
+    closeTableMenu();
+    if (!ensureEditMode()) return;
+    var range = _savedEdRange ? _savedEdRange.cloneRange() : null;
+    var bg = document.createElement('div');
+    bg.className = 'mw-tbl-modal-bg';
+    var title, body;
+    var sepSelect = '<label>বিভাজক (কলাম আলাদা করবে): <select data-f="sep">' +
+        '<option value="auto">স্বয়ংক্রিয়</option><option value="tab">ট্যাব (Excel)</option>' +
+        '<option value="pipe">| (খাড়া দাগ)</option><option value="comma">, (কমা)</option>' +
+        '<option value="semicolon">; (সেমিকোলন)</option><option value="spaces">২+ স্পেস</option></select></label>';
+    var headerChk = '<label><input type="checkbox" data-f="header" checked> প্রথম সারি শিরোনাম</label>';
+    if (kind === 'insert') {
+        title = 'টেবিল যুক্ত করুন';
+        body = '<label>কলাম সংখ্যা: <input type="number" data-f="cols" min="1" max="20" value="3"></label>' +
+            '<label>সারি সংখ্যা: <input type="number" data-f="rows" min="1" max="60" value="3"></label>' + headerChk;
+    } else {
+        var sel = kind === 'convert' ? mwSelectionText(range) : '';
+        title = kind === 'convert' ? 'লেখাকে টেবিলে রূপান্তর' : 'Excel / স্প্রেডশিট থেকে পেস্ট';
+        body = '<div class="mw-tbl-hint">' + (kind === 'convert'
+                ? 'ভাঙা টেবিলের লেখা সিলেক্ট করে এখানে আনুন। প্রতিটি লাইন = একটি সারি; বিভাজক দিয়ে কলাম আলাদা হবে।'
+                : 'Excel, Google Sheets বা Word টেবিল কপি করে নিচে পেস্ট করুন (Ctrl+V)।') + '</div>' +
+            '<textarea data-f="text" placeholder="নাম\tবয়স\tশহর&#10;করিম\t৩০\tঢাকা">' + mwEscHtml(sel) + '</textarea>' +
+            sepSelect + headerChk + '<div class="mw-tbl-hint" data-f="preview"></div>';
+    }
+    bg.innerHTML = '<div class="mw-tbl-modal" role="dialog" aria-modal="true"><h3>' + title + '</h3>' + body +
+        '<div class="mw-tbl-modal-actions"><button type="button" data-a="cancel">বাতিল</button>' +
+        '<button type="button" class="primary" data-a="ok">ঠিক আছে</button></div></div>';
+    document.body.appendChild(bg);
+    var f = function (name) { return bg.querySelector('[data-f="' + name + '"]'); };
+    var close = function () { bg.remove(); _savedEdRange = range; restoreEditorSelection(); };
+    var updatePreview = function () {
+        if (!f('preview')) return;
+        var rows = mwParseTextToRows(f('text').value, f('sep').value);
+        var cols = 0;
+        rows.forEach(function (r) { cols = Math.max(cols, r.length); });
+        f('preview').textContent = rows.length ? ('ফলাফল: ' + mwBnNum(cols) + ' কলাম × ' + mwBnNum(rows.length) + ' সারি') : '';
+    };
+    if (f('text')) {
+        f('text').addEventListener('input', updatePreview);
+        f('sep').addEventListener('change', updatePreview);
+        f('text').addEventListener('keydown', function (e) {
+            if (e.key === 'Tab') {
+                e.preventDefault();
+                var ta = e.target, s = ta.selectionStart;
+                ta.value = ta.value.slice(0, s) + '\t' + ta.value.slice(ta.selectionEnd);
+                ta.selectionStart = ta.selectionEnd = s + 1;
+                updatePreview();
+            }
+        });
+        updatePreview();
+    }
+    bg.addEventListener('mousedown', function (e) { if (e.target === bg) close(); });
+    bg.addEventListener('keydown', function (e) { if (e.key === 'Escape') { e.stopPropagation(); close(); } });
+    bg.querySelector('[data-a="cancel"]').onclick = close;
+    bg.querySelector('[data-a="ok"]').onclick = function () {
+        var header = f('header').checked;
+        bg.remove();
+        _savedEdRange = range;
+        if (kind === 'insert') {
+            insertEdTable(f('rows').value, f('cols').value, header);
+            return;
+        }
+        var rows = mwParseTextToRows(f('text').value, f('sep').value);
+        if (!rows.length) { restoreEditorSelection(); return; }
+        mwInsertTableHtml(mwBuildTableHtml(rows, { header: header }), range);
+    };
+    var first = bg.querySelector('textarea, input');
+    if (first) { first.focus(); if (first.select && first.tagName === 'INPUT') first.select(); }
+}
+
+/* ---- দ্রুত টেবিল ---- */
+function insertQuickTable(kind) {
+    var data, opts = { header: true };
+    if (kind === 'simple') {
+        data = mwEmptyGrid(4, 3, true);
+    } else if (kind === 'striped') {
+        data = [['ক্রম', 'নাম', 'বিবরণ', 'মন্তব্য']];
+        for (var i = 1; i <= 6; i++) data.push([mwBnNum(i), '', '', '']);
+        opts.striped = true;
+    } else if (kind === 'keyvalue') {
+        data = [['বিষয়', 'বিবরণ'], ['', ''], ['', ''], ['', ''], ['', '']];
+        opts.firstColHead = true;
+    } else if (kind === 'matrix') {
+        data = [['', 'কলাম ক', 'কলাম খ', 'কলাম গ', 'কলাম ঘ']];
+        ['সারি ১', 'সারি ২', 'সারি ৩', 'সারি ৪'].forEach(function (r) { data.push([r, '', '', '', '']); });
+        opts.firstColHead = true;
+    } else if (kind === 'numbered') {
+        data = [['ক্রম', 'বিষয়', 'বিবরণ']];
+        for (var n = 1; n <= 5; n++) data.push([mwBnNum(n), '', '']);
+    } else if (kind === 'calendar') {
+        var now = new Date();
+        var months = ['জানুয়ারি', 'ফেব্রুয়ারি', 'মার্চ', 'এপ্রিল', 'মে', 'জুন', 'জুলাই', 'আগস্ট', 'সেপ্টেম্বর', 'অক্টোবর', 'নভেম্বর', 'ডিসেম্বর'];
+        var firstDay = new Date(now.getFullYear(), now.getMonth(), 1).getDay();
+        var days = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+        data = [['রবি', 'সোম', 'মঙ্গল', 'বুধ', 'বৃহঃ', 'শুক্র', 'শনি']];
+        var week = [];
+        for (var b = 0; b < firstDay; b++) week.push('');
+        for (var d = 1; d <= days; d++) {
+            week.push(mwBnNum(d));
+            if (week.length === 7) { data.push(week); week = []; }
+        }
+        if (week.length) { while (week.length < 7) week.push(''); data.push(week); }
+        mwInsertTableHtml('<p style="text-align:center;"><b>' + months[now.getMonth()] + ' ' + mwBnNum(now.getFullYear()) + '</b></p>' + mwBuildTableHtml(data, opts));
+        return;
+    } else if (kind === 'tabular') {
+        data = [['বিবরণ', 'পরিমাণ', 'মূল্য'], ['', '', ''], ['', '', ''], ['', '', ''], ['মোট', '', '']];
+        opts.boldLastRow = true;
+    } else {
+        return;
+    }
+    mwInsertTableHtml(mwBuildTableHtml(data, opts));
+}
+
+/* ---- বর্তমান টেবিলে কাজ ---- */
+function mwCurrentCell() {
+    var bodyEl = document.getElementById('editableContent');
+    var node = null;
+    var sel = window.getSelection();
+    if (sel && sel.rangeCount && bodyEl && bodyEl.contains(sel.anchorNode)) node = sel.anchorNode;
+    else if (_savedEdRange) node = _savedEdRange.startContainer;
+    if (node && node.nodeType === 3) node = node.parentNode;
+    var cell = node && node.closest ? node.closest('td, th') : null;
+    return (cell && bodyEl && bodyEl.contains(cell)) ? cell : null;
+}
+
+function mwTableMap(table) {
+    var rows = Array.prototype.filter.call(table.rows, function (tr) { return tr.closest('table') === table; });
+    var grid = [], info = new Map(), cols = 0;
+    rows.forEach(function (tr, r) {
+        grid[r] = grid[r] || [];
+        var c = 0;
+        Array.prototype.forEach.call(tr.cells, function (cell) {
+            while (grid[r][c]) c++;
+            var rs = Math.max(1, Math.min(cell.rowSpan || 1, rows.length - r));
+            var cs = Math.max(1, cell.colSpan || 1);
+            info.set(cell, { r0: r, c0: c, rs: rs, cs: cs });
+            for (var i = 0; i < rs; i++) {
+                grid[r + i] = grid[r + i] || [];
+                for (var j = 0; j < cs; j++) grid[r + i][c + j] = cell;
+            }
+            c += cs;
+        });
+    });
+    grid.forEach(function (row) { cols = Math.max(cols, row.length); });
+    return { rows: rows, grid: grid, info: info, cols: cols };
+}
+
+function mwNewCell(tag, rowspan) {
+    var cell = document.createElement(tag || 'td');
+    cell.setAttribute('style', tag === 'th' ? MW_TBL_HEAD_STYLE : MW_TBL_CELL_STYLE);
+    if (rowspan > 1) cell.rowSpan = rowspan;
+    cell.innerHTML = '<br>';
+    return cell;
+}
+
+function mwTableOuter(table) {
+    var p = table.parentElement;
+    return (p && p.classList.contains('mw-table-wrap') && p.children.length === 1) ? p : table;
+}
+
+function mwIsBlankNode(n) {
+    if (n.nodeType === 3) return !n.textContent.trim();
+    if (n.nodeType !== 1) return true;
+    if (n.matches('table, img, hr, iframe, video, svg') || n.querySelector('table, img, hr, iframe, video, svg')) return false;
+    return !n.textContent.replace(/\u200B/g, '').trim();
+}
+
+function mwNextTable(table) {
+    var outer = mwTableOuter(table);
+    var blanks = [];
+    var n = outer.nextSibling;
+    while (n && mwIsBlankNode(n)) { blanks.push(n); n = n.nextSibling; }
+    if (!n || n.nodeType !== 1) return null;
+    var next = n.tagName === 'TABLE' ? n : (n.classList.contains('mw-table-wrap') ? n.querySelector(':scope > table') : null);
+    return next ? { table: next, outer: n, blanks: blanks } : null;
+}
+
+function mwPadTable(table) {
+    var map = mwTableMap(table);
+    var cols = map.cols;
+    map.rows.forEach(function (tr, r) {
+        if (!tr.cells.length) { tr.remove(); return; }
+        var missing = 0;
+        for (var c = 0; c < cols; c++) if (!map.grid[r] || !map.grid[r][c]) missing++;
+        var tag = tr.cells[tr.cells.length - 1].tagName.toLowerCase();
+        for (var k = 0; k < missing; k++) tr.appendChild(mwNewCell(tag));
+    });
+    map.info.forEach(function (inf, cell) { if ((cell.rowSpan || 1) > inf.rs) cell.rowSpan = inf.rs; });
+}
+
+function mwFixTable(table) {
+    var merged = 0;
+    var next;
+    while ((next = mwNextTable(table)) && confirm('এই টেবিলের ঠিক পরে আরেকটি টেবিল আছে (সম্ভবত ভেঙে আলাদা হয়ে গেছে)। দুটোকে জোড়া লাগাবো?')) {
+        var target = table.tBodies.length ? table.tBodies[table.tBodies.length - 1] : table;
+        Array.prototype.slice.call(next.table.rows).forEach(function (tr) {
+            if (tr.closest('table') === next.table) target.appendChild(tr);
+        });
+        next.blanks.forEach(function (b) { b.remove(); });
+        next.outer.remove();
+        merged++;
+    }
+    var colgroup = table.querySelector(':scope > colgroup');
+    if (colgroup) colgroup.remove();
+    table.removeAttribute('data-mw-table-resized');
+    table.removeAttribute('width');
+    table.style.tableLayout = '';
+    table.style.width = '100%';
+    table.style.maxWidth = '100%';
+    table.style.borderCollapse = 'collapse';
+    mwPadTable(table);
+    table.querySelectorAll('td, th').forEach(function (cell) {
+        if (cell.closest('table') !== table) return;
+        cell.removeAttribute('width');
+        cell.style.width = '';
+        if (!cell.style.border && !cell.style.borderTop) cell.style.border = '1px solid #cbd5e1';
+        if (!cell.style.padding) cell.style.padding = '6px 10px';
+        if (!cell.innerHTML.trim()) cell.innerHTML = '<br>';
+    });
+    return merged;
+}
+
+function mwInsertRowAt(table, b) {
+    var map = mwTableMap(table);
+    var tr = document.createElement('tr');
+    var done = new Set();
+    for (var c = 0; c < map.cols; c++) {
+        var cell = (b > 0 && b < map.rows.length && map.grid[b]) ? map.grid[b][c] : null;
+        var inf = cell ? map.info.get(cell) : null;
+        if (inf && inf.r0 < b) {
+            if (!done.has(cell)) { cell.rowSpan = inf.rs + 1; done.add(cell); }
+            c += inf.cs - 1;
+            continue;
+        }
+        tr.appendChild(mwNewCell('td'));
+    }
+    var ref = map.rows[b];
+    if (ref) ref.parentNode.insertBefore(tr, ref);
+    else map.rows[map.rows.length - 1].parentNode.appendChild(tr);
+    return tr.cells[0] || null;
+}
+
+function mwInsertColAt(table, b) {
+    var map = mwTableMap(table);
+    var done = new Set(), firstNew = null;
+    map.rows.forEach(function (tr, r) {
+        var row = map.grid[r] || [];
+        if (b < map.cols && row[b]) {
+            var cell = row[b], inf = map.info.get(cell);
+            if (inf.c0 < b) {
+                if (!done.has(cell)) { cell.colSpan = inf.cs + 1; done.add(cell); }
+                return;
+            }
+            if (inf.r0 !== r) return;
+            var nc = mwNewCell(cell.tagName.toLowerCase(), inf.rs);
+            tr.insertBefore(nc, cell);
+            firstNew = firstNew || nc;
+        } else {
+            var last = row[Math.min(b, row.length) - 1];
+            if (last) {
+                var li = map.info.get(last);
+                if (li.r0 !== r || done.has(last)) return;
+                done.add(last);
+                var nc2 = mwNewCell(last.tagName.toLowerCase(), li.rs);
+                last.parentNode.insertBefore(nc2, last.nextSibling);
+                firstNew = firstNew || nc2;
+            } else {
+                var nc3 = mwNewCell('td');
+                tr.appendChild(nc3);
+                firstNew = firstNew || nc3;
+            }
+        }
+    });
+    return firstNew;
+}
+
+function mwDeleteRow(table, r) {
+    var map = mwTableMap(table);
+    var tr = map.rows[r];
+    if (!tr) return;
+    var done = new Set();
+    (map.grid[r] || []).forEach(function (cell) {
+        if (!cell || done.has(cell)) return;
+        done.add(cell);
+        var inf = map.info.get(cell);
+        if (inf.rs <= 1) return;
+        cell.rowSpan = inf.rs - 1;
+        if (inf.r0 === r && map.rows[r + 1]) {
+            var nextTr = map.rows[r + 1];
+            var before = Array.prototype.find.call(nextTr.cells, function (nc) {
+                var ni = map.info.get(nc);
+                return ni && ni.c0 > inf.c0;
+            });
+            nextTr.insertBefore(cell, before || null);
+        }
+    });
+    tr.remove();
+}
+
+function mwDeleteCol(table, c) {
+    var map = mwTableMap(table);
+    var done = new Set();
+    map.rows.forEach(function (tr, r) {
+        var cell = map.grid[r] && map.grid[r][c];
+        if (!cell || done.has(cell)) return;
+        done.add(cell);
+        if ((cell.colSpan || 1) > 1) cell.colSpan = cell.colSpan - 1;
+        else cell.remove();
+    });
+    map.rows.forEach(function (tr) { if (!tr.cells.length) tr.remove(); });
+}
+
+function mwPlaceCaret(el) {
+    if (!el) return;
+    var r = document.createRange();
+    r.selectNodeContents(el);
+    r.collapse(true);
+    var sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(r);
+    _savedEdRange = r.cloneRange();
+}
+
+function tableAction(action) {
+    closeTableMenu();
+    if (!ensureEditMode()) return;
+    var cell = mwCurrentCell();
+    if (!cell) {
+        alert('প্রথমে যে টেবিলে কাজ করবেন তার কোনো ঘরে (cell) ক্লিক করুন, তারপর আবার এই অপশন বেছে নিন।');
+        return;
+    }
+    var table = cell.closest('table');
+    var map = mwTableMap(table);
+    var inf = map.info.get(cell) || { r0: 0, c0: 0, rs: 1, cs: 1 };
+    var focus = cell;
+    switch (action) {
+        case 'fix':
+            var merged = mwFixTable(table);
+            map = mwTableMap(table);
+            alert('টেবিল ঠিক করা হয়েছে: ' + mwBnNum(map.cols) + ' কলাম × ' + mwBnNum(map.rows.length) + ' সারি' +
+                (merged ? ' (' + mwBnNum(merged) + 'টি ভাঙা অংশ জোড়া লাগানো হয়েছে)' : '') + '।');
+            break;
+        case 'rowAbove': focus = mwInsertRowAt(table, inf.r0); break;
+        case 'rowBelow': focus = mwInsertRowAt(table, inf.r0 + inf.rs); break;
+        case 'colLeft': focus = mwInsertColAt(table, inf.c0); break;
+        case 'colRight': focus = mwInsertColAt(table, inf.c0 + inf.cs); break;
+        case 'delRow':
+            mwDeleteRow(table, inf.r0);
+            focus = null;
+            if (!table.rows.length) mwTableOuter(table).remove();
+            break;
+        case 'delCol':
+            mwDeleteCol(table, inf.c0);
+            focus = null;
+            if (!table.rows.length) mwTableOuter(table).remove();
+            break;
+        case 'toText':
+            var frag = document.createDocumentFragment();
+            map.rows.forEach(function (tr) {
+                var p = document.createElement('p');
+                p.textContent = Array.prototype.map.call(tr.cells, function (c) { return c.innerText.replace(/\s+/g, ' ').trim(); }).join(' | ');
+                frag.appendChild(p);
+            });
+            var outer = mwTableOuter(table);
+            focus = frag.firstChild;
+            outer.parentNode.replaceChild(frag, outer);
+            break;
+        case 'delTable':
+            if (!confirm('পুরো টেবিলটি মুছে ফেলবেন?')) return;
+            var o = mwTableOuter(table);
+            var p2 = document.createElement('p');
+            p2.innerHTML = '<br>';
+            o.parentNode.replaceChild(p2, o);
+            focus = p2;
+            break;
+    }
+    window._mwDirty = true;
+    if (focus && focus.isConnected) mwPlaceCaret(focus);
+    if (typeof updateToolbarState === 'function') updateToolbarState();
 }
 
 /* ---------- ডিজাইন কপি-পেস্ট (Format Painter) ও পছন্দের উপশিরোনাম ডিজাইন ---------- */
