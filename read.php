@@ -154,6 +154,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $isAdminUser) {
         $editedContent = (string)($_POST['edited_content'] ?? '');
         // রেন্ডারের সময় স্বয়ংক্রিয়ভাবে যুক্ত হওয়া অধ্যায়-ব্যানার, উপশিরোনাম ক্লাস/আইডি, টেবিল র‍্যাপার, ছবির ফ্রেম ও মার্কার সরিয়ে মূল কনটেন্ট সংরক্ষণ
         $editedContent = preg_replace('/<mark\b[^>]*class="[^"]*\bmw-search-hit\b[^"]*"[^>]*>(.*?)<\/mark>/su', '$1', $editedContent);
+        $editedContent = stripCiteRefSpans($editedContent);
         $editedContent = preg_replace('/<h2\b[^>]*class="[^"]*\bmw-chapter-title\b[^"]*"[^>]*>.*?<\/h2>/su', '', $editedContent);
         $editedContent = preg_replace('/\s+id="toc-(?:chap|sub|app)-[0-9-]+"/u', '', $editedContent);
         $editedContent = preg_replace('/(<p\b[^>]*?)\s+class="mw-sub-title"/u', '$1', $editedContent);
@@ -223,7 +224,8 @@ $srcChapFile = storeChaptersFile($id);
 $srcMtime = file_exists($srcChapFile) ? (int)filemtime($srcChapFile) : 0;
 $srcSize = file_exists($srcChapFile) ? (int)filesize($srcChapFile) : 0;
 $refsHash = md5(json_encode($book['references'] ?? [], JSON_UNESCAPED_UNICODE));
-$renderCacheVer = 3;
+$renderCacheVer = 6;
+$citeMap = [];
 $cacheMetaFile = BOOKS_DATA_DIR . '/' . $safeId . '_render_c' . $chapIdx . '_f1.meta.json';
 $cacheBodyFile = BOOKS_DATA_DIR . '/' . $safeId . '_render_c' . $chapIdx . '_f1.body.html';
 
@@ -250,6 +252,7 @@ if ($fullAccess && $_SERVER['REQUEST_METHOD'] !== 'POST' && file_exists($cacheMe
             $readMinutes = (int)($cachedMeta['readMinutes'] ?? 1);
             $isHtml = (bool)($cachedMeta['isHtml'] ?? true);
             $bookNotes = $cachedMeta['bookNotes'] ?? [];
+            $citeMap = $cachedMeta['citeMap'] ?? [];
             $bodyHtml = $cachedBody;
         }
     }
@@ -353,6 +356,10 @@ if (!$cacheHit) {
         $bodyHtml = decorateBookImages($bodyHtml);
     }
     $bookNotes = extractBookNotes($fullAccess ? $plainFull : $bodyHtml, $book);
+    $citeMap = extractBibliographyMap($chapters, $book);
+    list($bodyHtml, $srcNotes) = autoNumberSourceCitations($bodyHtml, $isHtml, $citeMap);
+    $bookNotes = mergeSourceNotes($bookNotes, $srcNotes);
+    $bodyHtml = wrapBodyCiteRefs($bodyHtml, $citeMap);
 
     if ($fullAccess && $chapIdx === 0 && $plain0 !== '' && isset($books[$id])) {
         $freshCol = extractColophonFromText($plain0, $books[$id]['colophon'] ?? [], $books[$id]);
@@ -381,6 +388,7 @@ if (!$cacheHit) {
             'readMinutes' => $readMinutes,
             'isHtml' => $isHtml,
             'bookNotes' => $bookNotes,
+            'citeMap' => $citeMap,
         ];
         $tmpBody = $cacheBodyFile . '.tmp';
         if (file_put_contents($tmpBody, $bodyHtml, LOCK_EX) !== false) {
@@ -893,6 +901,10 @@ function extractInlineSutraCitations($text) {
             $inner = substr($inner, 0, -1);
         }
         $inner = trim(preg_replace('/\s+/u', ' ', $inner));
+        // বন্ধনীর ঠিক পরে থাকা গ্রন্থপঞ্জি নম্বর ([৩৯]) টীকার সাথে রাখা, যাতে হোভারে বিস্তারিত দেখানো যায়
+        if ($inner !== '' && preg_match('/^\s*[।\.,;]?\s*(\[\s*[০-৯0-9]{1,4}\s*\])/u', mb_strcut($text, $endByte, 64, 'UTF-8'), $tm)) {
+            $inner .= ' ' . preg_replace('/\s+/u', '', $tm[1]);
+        }
         if ($inner !== '') {
             $results[] = $inner;
         }
@@ -1260,6 +1272,329 @@ function extractBookNotes($plain, $book = []) {
         ];
     }
     return $notes;
+}
+
+// বন্ধনীযুক্ত উৎস-উদ্ধৃতি (যেমন (সামবেদ- ৮), (কুরয়ান, ৫১ নং সূরা যারিয়াত, শ্লোক নং ২০-২১)) শনাক্ত করে উৎসের নাম ফেরত দেওয়া
+function detectSourceCitation($inner) {
+    $t = trim(preg_replace('/\s+/u', ' ', html_entity_decode((string)$inner, ENT_QUOTES, 'UTF-8')));
+    if ($t === '' || mb_strlen($t) > 200 || !preg_match('/[০-৯0-9]/u', $t)) return null;
+    if (preg_match('/^(?:তথ্যসূত্র|সূত্রতথ্য)/u', $t)) return null;
+    $y = '(?:\x{09DF}|\x{09AF}\x{09BC})';
+    $sources = [
+        'ঋগ্বেদ' => 'ঋগ্বেদ(?:\s*সংহিতা)?|ঋবে[^\s,\-–:;\/]*',
+        'সামবেদ' => 'সামবেদ',
+        'যজুর্বেদ' => 'যজুর্বেদ',
+        'অথর্ববেদ' => 'অথর্ববেদ',
+        'বেদ' => 'বেদ',
+        'কুরয়ান' => '(?:আল\s*-?\s*)?(?:কুর' . $y . 'ান|কুরআন|কোরআন|কোরান|কুরান)(?:\s*শরীফ)?',
+        'পবিত্র লালন' => 'পবিত্র\s*লালন|লালন\s*সঙ্গীত|লালনগীতি',
+        'বলন তত্ত্বাবলী' => 'বলন\s*তত্ত্বাবলী|বলনতত্ত্ব',
+        'ইঞ্জিল' => 'ইঞ্জিল|ইঞ্জীল',
+        'তোরাহ' => 'তোরাহ|তৌরাত|তাওরাত',
+        'জাবুর' => 'জাবুর|যাবুর',
+        'ত্রিপিটক' => 'ত্রিপিটক',
+        'ধম্মপদ' => 'ধম্মপদ',
+        'গীতা' => '(?:শ্রীমদ্)?(?:ভগবদ্)?গীতা',
+        'বাইবেল' => 'বাইবেল',
+        'মহাভারত' => 'মহাভারত',
+        'রামায়ণ' => 'রামা' . $y . 'ণ',
+        'হাদিস' => 'হাদিস|হাদীস|বুখার[ীি]|মুসলিম\s*শরীফ|তিরমি[যজ][ীি]|আবু\s*দাউদ',
+        '*' => '[^\s,\-–:;\/()]*(?:পুরাণ|উপনিষদ|সংহিতা)',
+    ];
+    foreach ($sources as $name => $re) {
+        if (preg_match('/^(?:পবিত্র\s*)?(' . $re . ')(?=[\s,\-–:;\/(]|$)/u', $t, $m)) {
+            return ['name' => $name === '*' ? $m[1] : $name, 'text' => $t];
+        }
+    }
+    // পরিচিত উৎস না হলেও শ্লোক/সূরা/সূক্ত/পৃষ্ঠা ইত্যাদি নির্দেশক থাকলে সূত্র হিসেবে ধরা
+    if (preg_match('/(?<![\x{0980}-\x{09FF}])(?:শ্লোক|সূরা|সুরা|সূক্ত|ঋক্|গাথা|পৃষ্ঠা|আ' . $y . 'াত|মন্ত্র)\s*(?:নং)?\s*[-:–]?\s*[০-৯0-9]/u', $t)) {
+        return ['name' => 'উদ্ধৃত সূত্র', 'text' => $t];
+    }
+    return null;
+}
+
+// মূল লেখার উৎস-উদ্ধৃতির পরে [নম্বর] বসানো, গ্রন্থপঞ্জি ম্যাপে (হোভার পপআপ) যোগ করা ও সূত্রতথ্য তালিকা তৈরি
+function autoNumberSourceCitations($content, $isHtml, &$citeMap) {
+    $content = (string)$content;
+    $notes = [];
+    if (!is_array($citeMap)) $citeMap = [];
+    // আগে থেকে বসানো অটো-চিহ্ন সরানো, যাতে এডিটরে সেভ হওয়া লেখায় দ্বিগুণ না হয়
+    if ($isHtml && strpos($content, 'mw-auto-cite') !== false) {
+        $tmp = preg_replace('/<sup\b[^>]*\bclass="mw-auto-cite"[^>]*>.*?<\/sup>/su', '', $content);
+        if ($tmp !== null) $content = $tmp;
+    }
+    if ($content === '' || strpos($content, '(') === false) return [$content, $notes];
+
+    $bibKeys = array_map('intval', array_keys($citeMap));
+    $next = empty($bibKeys) ? 1 : max($bibKeys) + 1;
+    $byKey = [];
+    $bibByName = [];
+    $srcIdx = 0;
+    $findBib = function ($name) use (&$citeMap, &$bibByName) {
+        if (array_key_exists($name, $bibByName)) return $bibByName[$name];
+        $hit = null;
+        $hits = 0;
+        if (mb_strlen($name) >= 3) {
+            foreach ($citeMap as $num => $info) {
+                if (!empty($info['auto'])) continue;
+                if (mb_stripos((string)($info['title'] ?? ''), $name) !== false) {
+                    $hit = (int)$num;
+                    $hits++;
+                }
+            }
+        }
+        return $bibByName[$name] = ($hits === 1 ? $hit : null);
+    };
+
+    $tokens = $isHtml ? preg_split('/(<[^>]+>)/u', $content, -1, PREG_SPLIT_DELIM_CAPTURE) : [$content];
+    $cnt = count($tokens);
+    for ($ti = 0; $ti < $cnt; $ti++) {
+        $tok = $tokens[$ti];
+        if ($tok === '' || ($isHtml && $tok[0] === '<') || strpos($tok, '(') === false) continue;
+        if (!preg_match_all('/\(([^()]{2,200})\)/u', $tok, $mm, PREG_OFFSET_CAPTURE)) continue;
+        $after = '';
+        if ($isHtml) {
+            for ($ni = $ti + 1; $ni < $cnt && strlen($after) < 80; $ni++) {
+                if ($tokens[$ni] !== '' && $tokens[$ni][0] !== '<') $after .= $tokens[$ni];
+            }
+        }
+        $out = '';
+        $pos = 0;
+        foreach ($mm[0] as $k => $full) {
+            $start = $full[1];
+            $end = $start + strlen($full[0]);
+            $out .= substr($tok, $pos, $end - $pos);
+            $pos = $end;
+            $src = detectSourceCitation($mm[1][$k][0]);
+            if ($src === null) continue;
+            // ইতিমধ্যে [নম্বর] থাকলে নতুন করে বসানো হবে না
+            $follow = substr($tok, $end, 80) . $after;
+            if (preg_match('/^\s*[।\.,;]?\s*\[\s*[০-৯0-9]/u', $follow)) continue;
+
+            $key = $src['text'];
+            $isNew = !isset($byKey[$key]);
+            if ($isNew) {
+                $num = $findBib($src['name']);
+                if ($num === null) {
+                    $num = $next++;
+                    $citeMap[$num] = [
+                        'title' => $src['name'],
+                        'full' => $src['text'],
+                        'section' => 'বইয়ের ভেতরের উদ্ধৃতি (স্বয়ংক্রিয় সূত্রতথ্য)',
+                        'auto' => true,
+                        'count' => 0,
+                    ];
+                }
+                $byKey[$key] = $num;
+            }
+            $num = $byKey[$key];
+            $citeMap[$num]['count'] = (int)($citeMap[$num]['count'] ?? 0) + 1;
+            $numBn = toBengaliNum($num);
+            if ($isNew) {
+                $anchorId = 'mw-src-' . $srcIdx++;
+                $notes[] = [
+                    'type' => 'সূত্রতথ্য',
+                    'label' => '',
+                    'title' => $src['name'],
+                    'body' => $src['text'] . ' [' . $numBn . ']',
+                    'needle' => mb_substr($src['text'], 0, 45),
+                    'anchor' => $anchorId,
+                ];
+                $out .= $isHtml ? '<sup class="mw-auto-cite" id="' . $anchorId . '">[' . $numBn . ']</sup>' : ' [' . $numBn . ']';
+            } else {
+                $out .= $isHtml ? '<sup class="mw-auto-cite">[' . $numBn . ']</sup>' : ' [' . $numBn . ']';
+            }
+        }
+        $tokens[$ti] = $out . substr($tok, $pos);
+    }
+    return [implode('', $tokens), $notes];
+}
+
+// অটো-শনাক্ত সূত্রতথ্যগুলোকে বিদ্যমান টীকা/নোট তালিকার সূত্রতথ্য ক্রমিকের ধারাবাহিকতায় যুক্ত করা
+function mergeSourceNotes($bookNotes, $srcNotes) {
+    $c = 0;
+    foreach ((array)$bookNotes as $bn) {
+        if (($bn['type'] ?? '') === 'সূত্রতথ্য') $c++;
+    }
+    foreach ((array)$srcNotes as $sn) {
+        $c++;
+        $sn['label'] = 'সূত্রতথ্য (' . toBengaliNum($c) . ')';
+        $bookNotes[] = $sn;
+    }
+    return $bookNotes;
+}
+
+function bnDigitsToInt($s) {
+    return (int)strtr((string)$s, ['০' => '0', '১' => '1', '২' => '2', '৩' => '3', '৪' => '4', '৫' => '5', '৬' => '6', '৭' => '7', '৮' => '8', '৯' => '9']);
+}
+
+function bibTrim($s) {
+    $t = preg_replace('/^[\s,।.:;(\-–{\[]+|[\s,।.:;(\-–{\[]+$/u', '', (string)$s);
+    return $t === null ? trim((string)$s) : $t;
+}
+
+// গ্রন্থপঞ্জির একটি এন্ট্রি থেকে নাম, লেখক, সংস্করণ, প্রকাশকাল, প্রকাশক, ঠিকানা, ISBN ও URL আলাদা করা
+function parseBibEntry($text) {
+    $text = trim((string)$text);
+    $info = ['full' => $text];
+    $cuts = [];
+    $months = 'জানুয়ারী|জানুয়ারি|জানুয়ারী|ফেব্রুয়ারী|ফেব্রুয়ারি|ফেব্রুয়ারী|মার্চ|এপ্রিল|মে|জুন|জুলাই|আগস্ট|আগষ্ট|সেপ্টেম্বর|অক্টোবর|নভেম্বর|ডিসেম্বর|বৈশাখ|জ্যৈষ্ঠ|আষাঢ়|আষাঢ়|শ্রাবণ|ভাদ্র|আশ্বিন|কার্তিক|অগ্রহায়ণ|অগ্রহায়ণ|পৌষ|মাঘ|ফাল্গুন|চৈত্র|বইমেলা|January|February|March|April|May|June|July|August|September|October|November|December';
+    if (preg_match('/ISBN[\s:\-]*([0-9Xx০-৯][0-9Xx০-৯\-\s]{8,20}[0-9Xx০-৯])/u', $text, $m, PREG_OFFSET_CAPTURE)) {
+        $info['isbn'] = preg_replace('/\s+/u', '', $m[1][0]);
+        $cuts[] = $m[0][1];
+    }
+    if (preg_match('/https?:\/\/[^\s<>"]+/u', $text, $m, PREG_OFFSET_CAPTURE)) {
+        $info['url'] = preg_replace('/[.,;)।]+$/u', '', $m[0][0]);
+        $cuts[] = $m[0][1];
+    }
+    if (preg_match('/(?<![^\s,(])(?:লেখক|সংকলন ও সম্পাদনা|সংকলন|সম্পাদনা|অনুবাদ|মূল)\s+(.+?)(?=\s+(?:প্রকাশকাল|প্রকাশনায়|প্রকাশ|বইমেলা|সংস্করণ|দ্বিতীয়|তৃতীয়|প্রথম|' . $months . ')(?:[\s,।]|$)|[,।]|$)/u', $text, $m, PREG_OFFSET_CAPTURE)) {
+        $info['author'] = bibTrim($m[0][0]);
+        $cuts[] = $m[0][1];
+    }
+    $ordinal = '(?:প্রথম|দ্বিতীয়|দ্বিতীয়|তৃতীয়|তৃতীয়|চতুর্থ|পঞ্চম|ষষ্ঠ|সপ্তম|অষ্টম|নবম|দশম|সংশোধিত|পরিমার্জিত|নতুন|নূতন|বর্ধিত|[০-৯0-9]+(?:ম|য়|য়|র্থ|ষ্ঠ|তম|st|nd|rd|th)?|[^\s,।()]+তম|First|Second|Third|Fourth|Revised|New|\d+(?:st|nd|rd|th))\s+';
+    if (preg_match('/(?:' . $ordinal . ')?(?:পুনর্মুদ্রণ|পুনর্মূদ্রণ|সংস্করণ|মুদ্রণ|প্রকাশ(?=[\s,।]|$)|Edition|edition|Re-print)/u', $text, $m, PREG_OFFSET_CAPTURE)) {
+        $info['edition'] = bibTrim($m[0][0]);
+        $cuts[] = $m[0][1];
+    }
+    if (preg_match('/প্রকাশকাল/u', $text, $m, PREG_OFFSET_CAPTURE)) {
+        $cuts[] = $m[0][1];
+    }
+    $dateRe = '/(?:[০-৯0-9]{1,2}(?![০-৯0-9])(?:ই|শে|লা)?\s*,?\s*)?(?<![^\s,(\-])(?:' . $months . ')[\s,\-]*(?:[০-৯0-9]{1,2}(?![০-৯0-9])\s*,?\s*)?(?:[০-৯0-9]{4}(?![০-৯0-9]))?(?:\s*(?:ইং|খ্রি\S*|হিজরী|বাংলা|বঙ্গাব্দ))?|[০-৯0-9]{4}\s*(?:ইং|খ্রি\S*|হিজরী|বঙ্গাব্দ)|(?<![০-৯0-9\-])(?:1[5-9]|20|১[৫-৯]|২০)[০-৯0-9]{2}(?![০-৯0-9\-])/u';
+    if (preg_match_all($dateRe, $text, $dm, PREG_OFFSET_CAPTURE)) {
+        $dates = [];
+        foreach ($dm[0] as $d) {
+            $v = bibTrim($d[0]);
+            if ($v !== '' && preg_match('/[০-৯0-9]/u', $v) && !in_array($v, $dates, true)) $dates[] = $v;
+        }
+        if (!empty($dates)) {
+            $info['date'] = implode(', ', array_slice($dates, 0, 3));
+            $cuts[] = $dm[0][0][1];
+        }
+    }
+    $pubRe = '/(?:[^\s,।()০-৯0-9]+\s+)?(?:প্রকাশনী|প্রকাশন(?!ী|া)|লাইব্রেরী|লাইব্রেরি|একাডেমি|একাডেমী|পাবলিশার্স|পাবলিকেশন্স|পাবলিকেশন|সোসাইটি|কুতুবখানা|বুক\s*ডিপো|প্রেস|কোম্পানী|কোম্পানি|ট্রাস্ট|মহল|সমাবেশ|বইপত্র|সমাচার|Publications?|Publishers?|Press|Academy|Society)(?:\s*\([^)]*\))?(?:\s+লিমিটেড)?/u';
+    if (preg_match($pubRe, $text, $m, PREG_OFFSET_CAPTURE)) {
+        $info['publisher'] = trim($m[0][0], " ()");
+        $cuts[] = $m[0][1];
+        $rest = substr($text, $m[0][1] + strlen($m[0][0]));
+        $rest = preg_replace('/ISBN.*$/su', '', $rest);
+        $rest = preg_replace('/https?:\/\/\S+/u', '', $rest);
+        $rest = preg_replace($dateRe, '', $rest);
+        $rest = preg_replace('/প্রকাশকাল\s*[:\-–]?/u', '', $rest);
+        $rest = preg_replace('/\s+/u', ' ', preg_replace('/^[\s)]+/u', '', $rest));
+        $rest = bibTrim(preg_replace('/[)\s]+$/u', '', $rest));
+        if ($rest !== '' && mb_strlen($rest) <= 140 && preg_match('/[০-৯0-9]|ঢাকা|কলকাতা|রোড|লেন|বাজার|স্ট্রীট|ভবন|মার্কেট|টাওয়ার|Dhaka|Kolkata|Road/u', $rest)) {
+            $info['address'] = $rest;
+        }
+    }
+    $cuts = array_filter($cuts, function ($c) { return $c > 0; });
+    $title = !empty($cuts) ? substr($text, 0, min($cuts)) : $text;
+    $title = bibTrim($title);
+    if ($title === '' || mb_strlen($title) > 160) $title = mb_substr($text, 0, 80) . (mb_strlen($text) > 80 ? '…' : '');
+    $info['title'] = $title;
+    return $info;
+}
+
+// পুরো বইয়ের (সব অধ্যায়) গ্রন্থপঞ্জি/তথ্যসূত্র তালিকা থেকে [নম্বর] => বিস্তারিত তথ্য ম্যাপ তৈরি
+function extractBibliographyMap($chapters, $book = []) {
+    $headingRe = '/গ্রন্থপঞ্জ[িী]|গ্রন্থতালিকা|গ্রন্থসূত্র|সহা(?:য়|য়)ক\s*গ্রন্থ|তথ্যসূত্র|সূত্রনির্দেশ|bibliography|references|works\s+cited/iu';
+    $entryRe = '/^([০-৯0-9]{1,4})\s*[\.\)।]\s*(\S.*)$/u';
+    $best = [];
+    $citeCounts = [];
+    foreach ((array)$chapters as $ch) {
+        if (!is_array($ch)) continue;
+        $plain = (string)($ch['plain'] ?? '');
+        if ($plain === '') $plain = html_entity_decode(strip_tags(str_replace(['</p>', '<br>', '<br/>', '<br />'], "\n", (string)($ch['content'] ?? ''))), ENT_QUOTES, 'UTF-8');
+        if ($plain === '') continue;
+        if (preg_match_all('/\[\s*([০-৯0-9]{1,4})\s*\]/u', $plain, $cm)) {
+            foreach ($cm[1] as $cn) {
+                $k = bnDigitsToInt($cn);
+                $citeCounts[$k] = ($citeCounts[$k] ?? 0) + 1;
+            }
+        }
+        if (!preg_match($headingRe, $plain)) continue;
+        $lines = preg_split('/\r\n|\r|\n/', $plain);
+        $n = count($lines);
+        for ($i = 0; $i < $n; $i++) {
+            $h = trim($lines[$i]);
+            if ($h === '' || mb_strlen($h) > 80 || preg_match('/^[০-৯0-9]/u', $h) || !preg_match($headingRe, $h)) continue;
+            $map = [];
+            $gap = 0;
+            $section = $h;
+            for ($j = $i + 1; $j < $n; $j++) {
+                $l = trim(preg_replace('/\s+/u', ' ', $lines[$j]));
+                if ($l === '') continue;
+                if (strpos($l, '#') === false && preg_match($entryRe, $l, $m)) {
+                    $num = bnDigitsToInt($m[1]);
+                    if ($num > 0 && !isset($map[$num])) {
+                        $text = trim($m[2]);
+                        if (mb_strlen($text) > 600) $text = mb_substr($text, 0, 597) . '…';
+                        $map[$num] = ['text' => $text, 'section' => $section];
+                    }
+                    $gap = 0;
+                } else {
+                    // উপশিরোনাম সহ্য করা, কিন্তু টানা অনেক অ-ক্রমিক লাইন এলে তালিকা শেষ ধরা
+                    $gap++;
+                    if ($gap > (empty($map) ? 6 : 12)) break;
+                    if (mb_strlen($l) <= 80 && !preg_match('/^\*.*\*$/u', $l)) {
+                        if (preg_match('/^\(/u', $l) && $section !== '') {
+                            $section .= ' ' . $l;
+                        } else {
+                            $section = $l;
+                        }
+                    }
+                }
+            }
+            if (count($map) > count($best)) $best = $map;
+        }
+    }
+    if (!empty($book['references']) && is_array($book['references'])) {
+        $k = 1;
+        foreach ($book['references'] as $ref) {
+            $ref = trim((string)$ref);
+            if ($ref !== '' && !isset($best[$k])) $best[$k] = ['text' => $ref, 'section' => 'তথ্যসূত্র'];
+            $k++;
+        }
+    }
+    ksort($best);
+    $out = [];
+    foreach ($best as $num => $e) {
+        $info = parseBibEntry($e['text']);
+        if (!empty($e['section'])) $info['section'] = $e['section'];
+        $info['count'] = $citeCounts[$num] ?? 0;
+        $out[$num] = $info;
+    }
+    return $out;
+}
+
+function stripCiteRefSpans($html) {
+    $tmp = preg_replace('/<span\b[^>]*\bclass="mw-cite-ref"[^>]*>([^<]*)<\/span>/u', '$1', (string)$html);
+    return $tmp === null ? (string)$html : $tmp;
+}
+
+function citeRefSpan($numRaw, $label) {
+    $num = bnDigitsToInt($numRaw);
+    return '<span class="mw-cite-ref" tabindex="0" title="" data-cn="' . $num . '">' . $label . '</span>';
+}
+
+// মূল লেখার [নম্বর] চিহ্নের নম্বর অংশকে হোভার-যোগ্য করা (ট্যাগে ভাঙা চিহ্ন যেমন <sup>[</sup><sup>৩৯]</sup> সহ)
+function wrapBodyCiteRefs($html, $citeMap) {
+    $html = stripCiteRefSpans($html);
+    if (empty($citeMap)) return $html;
+    $tmp = preg_replace_callback('/\[((?:\s|<[^>]{1,300}>){0,12})([০-৯0-9]{1,4})((?:\s|<[^>]{1,300}>){0,12})\]/u', function ($m) use ($citeMap) {
+        if (!isset($citeMap[bnDigitsToInt($m[2])])) return $m[0];
+        return '[' . $m[1] . citeRefSpan($m[2], $m[2]) . $m[3] . ']';
+    }, $html);
+    return $tmp === null ? $html : $tmp;
+}
+
+// টীকা/নোটের লেখার [নম্বর] চিহ্নকে হোভার-যোগ্য গ্রন্থপঞ্জি রেফারেন্সে রূপান্তর
+function renderNoteBodyWithCites($body, $citeMap) {
+    $html = htmlspecialchars((string)$body, ENT_QUOTES, 'UTF-8');
+    if (empty($citeMap)) return $html;
+    return preg_replace_callback('/\[\s*([০-৯0-9]{1,4})\s*\]/u', function ($m) use ($citeMap) {
+        if (!isset($citeMap[bnDigitsToInt($m[1])])) return $m[0];
+        return citeRefSpan($m[1], '[' . $m[1] . ']');
+    }, $html);
 }
 ?>
 <!DOCTYPE html>
@@ -1764,6 +2099,44 @@ function extractBookNotes($plain, $book = []) {
         .mw-note-text {
             font-size: .79rem; color: #334155; line-height: 1.5; text-align: justify;
         }
+        .mw-auto-cite {
+            font-size: .72em; line-height: 0; font-style: normal; font-weight: 400;
+            color: var(--wp-link); white-space: nowrap; margin-left: 1px;
+        }
+        .mw-cite-ref {
+            color: var(--wp-link); font-weight: 700; cursor: help;
+            border-bottom: 1px dotted currentColor; border-radius: 2px;
+            outline: none;
+        }
+        .mw-cite-ref:hover, .mw-cite-ref:focus, .mw-cite-ref.is-active {
+            background: color-mix(in srgb, var(--accent) 14%, transparent);
+        }
+        .mw-cite-tip {
+            position: fixed; z-index: 10000; display: none;
+            max-width: min(440px, calc(100vw - 24px));
+            max-height: min(70vh, 460px); overflow: hidden;
+            padding: 10px 13px;
+            background: #ffffff; color: #202122;
+            border: 1px solid #a2a9b1; border-left: 4px solid var(--accent); border-radius: 6px;
+            box-shadow: 0 8px 24px rgba(15, 23, 42, .18);
+            font-size: .82rem; line-height: 1.55; text-align: left;
+            pointer-events: none;
+        }
+        .mw-cite-tip.show { display: block; }
+        .mw-cite-tip-num {
+            display: block; margin-bottom: 5px; padding-bottom: 4px;
+            border-bottom: 1px solid #eaecf0;
+            font-size: .76rem; font-weight: 700; color: var(--accent);
+        }
+        .mw-cite-row { margin: 1px 0; word-break: break-word; }
+        .mw-cite-k { font-weight: 700; color: #334155; }
+        .mw-cite-full {
+            margin-top: 6px; padding-top: 5px; border-top: 1px dashed #cbd5e1;
+            font-size: .74rem; color: #54595d; word-break: break-word;
+        }
+        body.mw-theme-dark .mw-cite-k { color: #cbd5e1; }
+        body.mw-theme-dark .mw-cite-full { color: #9ca3af; }
+        body.mw-theme-dark .mw-cite-tip { background: #1f2937; color: #e5e7eb; border-color: #4b5563; }
         .mw-notes-empty {
             padding: 14px 10px; text-align: center; color: var(--wp-muted);
             font-size: .81rem; line-height: 1.5;
@@ -2956,7 +3329,7 @@ function extractBookNotes($plain, $book = []) {
                                             <span class="mw-note-heading"><?= htmlspecialchars($bn['title']) ?></span>
                                         <?php endif; ?>
                                     </div>
-                                    <div class="mw-note-text"><?= htmlspecialchars($bn['body']) ?></div>
+                                    <div class="mw-note-text"><?= renderNoteBodyWithCites($bn['body'], $citeMap) ?></div>
                                 </div>
                             <?php endforeach; ?>
                         <?php else: ?>
@@ -4925,6 +5298,135 @@ document.addEventListener('DOMContentLoaded', function () {
     }
     selectQueryOnLoad();
 });
+
+// মূল লেখা ও টীকার [নম্বর]-এর উপর কার্সার রাখলে গ্রন্থপঞ্জি থেকে সূত্রের বিস্তারিত (সত্যতা) দেখানো
+var MW_CITES = <?= json_encode((object)($citeMap ?? []), JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP | JSON_INVALID_UTF8_SUBSTITUTE) ?>;
+(function () {
+    var tip = null, activeRef = null;
+    function bn(n) { return String(n).replace(/[0-9]/g, function (d) { return '০১২৩৪৫৬৭৮৯'[d]; }); }
+    function getTip() {
+        if (!tip) {
+            tip = document.createElement('div');
+            tip.className = 'mw-cite-tip';
+            tip.setAttribute('role', 'tooltip');
+            document.body.appendChild(tip);
+        }
+        return tip;
+    }
+    // মার্কারের ঠিক আগে থাকা বন্ধনীর উদ্ধৃতি, যেমন (বেদ, ঋগ্বেদ পরিচয়, পৃষ্ঠা-২৬)
+    function citeContext(ref) {
+        var block = ref.closest('p, li, td, .mw-note-text, h1, h2, h3, h4, h5, h6') || ref.parentNode;
+        if (!block) return '';
+        var before = '';
+        try {
+            var range = document.createRange();
+            range.setStart(block, 0);
+            range.setEndBefore(ref);
+            before = range.toString();
+        } catch (e) { return ''; }
+        before = before.replace(/[\s\[]+$/, '').replace(/[।\.,;]+$/, '').replace(/\s+$/, '');
+        if (before.slice(-1) !== ')') return '';
+        var depth = 0;
+        for (var i = before.length - 1; i >= 0; i--) {
+            var c = before.charAt(i);
+            if (c === ')') depth++;
+            else if (c === '(') { depth--; if (depth === 0) return before.slice(i + 1, before.length - 1).replace(/\s+/g, ' ').trim(); }
+        }
+        return '';
+    }
+    function locators(ctx) {
+        var re = /(?<![\u0980-\u09FFA-Za-z])(পৃষ্ঠা|পৃ\.|শ্লোক(?:\s*নং)?|আয়াত|আয়াত|সূরা|সূ|ঋ|মন্ত্র|অধ্যায়|অধ্যায়|খণ্ড|পরিচ্ছেদ|হাদিস(?:\s*নং)?|হাদীস(?:\s*নং)?|page|p\.)(?:\s+[^\s,০-৯0-9\-–]+)?\s*[-:–]?\s*[০-৯0-9][০-৯0-9\-–\/,\s]*/gi;
+        var out = [], m;
+        while ((m = re.exec(ctx)) !== null) out.push(m[0].replace(/[\s,]+$/, ''));
+        return out.join(', ');
+    }
+    function addRow(t, icon, label, value) {
+        if (!value) return;
+        var row = document.createElement('div');
+        row.className = 'mw-cite-row';
+        var k = document.createElement('span');
+        k.className = 'mw-cite-k';
+        k.textContent = icon + ' ' + label + ':';
+        row.appendChild(k);
+        row.appendChild(document.createTextNode(' ' + value));
+        t.appendChild(row);
+    }
+    function showTip(ref) {
+        var num = ref.getAttribute('data-cn');
+        var info = MW_CITES[num];
+        if (!info) return;
+        var t = getTip();
+        t.innerHTML = '';
+        var head = document.createElement('div');
+        head.className = 'mw-cite-tip-num';
+        head.textContent = info.auto
+            ? '✔ সূত্রতথ্য · বইয়ের উদ্ধৃতি ক্রমিক [' + bn(num) + ']'
+            : '✔ সূত্র যাচাই · গ্রন্থপঞ্জি ক্রমিক [' + bn(num) + ']';
+        t.appendChild(head);
+        var ctx = citeContext(ref);
+        addRow(t, '📘', info.auto ? 'উৎস' : 'গ্রন্থ', info.title);
+        addRow(t, '✍️', 'লেখক/সম্পাদক', info.author);
+        addRow(t, '🗂️', info.auto ? 'ধরন' : 'গ্রন্থপঞ্জির বিভাগ', info.section);
+        addRow(t, '🖨️', 'সংস্করণ/মুদ্রণ', info.edition);
+        addRow(t, '📅', 'প্রকাশকাল', info.date);
+        addRow(t, '🏢', 'প্রকাশক', info.publisher);
+        addRow(t, '📍', 'ঠিকানা', info.address);
+        addRow(t, '🔢', 'ISBN', info.isbn);
+        addRow(t, '🌐', 'অনলাইন উৎস', info.url);
+        addRow(t, '📝', 'এখানে উদ্ধৃত অংশ', ctx);
+        addRow(t, '📄', 'পৃষ্ঠা/শ্লোক/অধ্যায়', locators(ctx));
+        if (info.count) addRow(t, '📊', 'এই বইয়ে মোট উদ্ধৃত', bn(info.count) + ' বার');
+        if (info.full) {
+            var full = document.createElement('div');
+            full.className = 'mw-cite-full';
+            full.textContent = (info.auto ? 'পূর্ণ সূত্র: ' : 'গ্রন্থপঞ্জিতে পূর্ণ তথ্য: ') + info.full;
+            t.appendChild(full);
+        }
+        t.classList.add('show');
+        if (activeRef && activeRef !== ref) activeRef.classList.remove('is-active');
+        activeRef = ref;
+        ref.classList.add('is-active');
+        var r = ref.getBoundingClientRect();
+        var tw = t.offsetWidth, th = t.offsetHeight, gap = 8;
+        var left = Math.min(Math.max(8, r.left + r.width / 2 - tw / 2), window.innerWidth - tw - 8);
+        var top = r.top - th - gap;
+        if (top < 8) top = r.bottom + gap;
+        t.style.left = left + 'px';
+        t.style.top = top + 'px';
+    }
+    function hideTip() {
+        if (tip) tip.classList.remove('show');
+        if (activeRef) activeRef.classList.remove('is-active');
+        activeRef = null;
+    }
+    document.addEventListener('mouseover', function (e) {
+        var ref = e.target.closest && e.target.closest('.mw-cite-ref');
+        if (ref) showTip(ref);
+    });
+    document.addEventListener('mouseout', function (e) {
+        var ref = e.target.closest && e.target.closest('.mw-cite-ref');
+        if (ref && !ref.contains(e.relatedTarget)) hideTip();
+    });
+    document.addEventListener('focusin', function (e) {
+        if (e.target.classList && e.target.classList.contains('mw-cite-ref')) showTip(e.target);
+    });
+    document.addEventListener('focusout', function (e) {
+        if (e.target.classList && e.target.classList.contains('mw-cite-ref')) hideTip();
+    });
+    // টাচ ডিভাইসে ট্যাপ করলে দেখানো (নোট-আইটেমের স্ক্রল ক্লিক বাধাগ্রস্ত না করে শুধু নম্বরে)
+    document.addEventListener('click', function (e) {
+        var ref = e.target.closest && e.target.closest('.mw-cite-ref');
+        if (ref && !ref.isContentEditable) {
+            e.stopPropagation();
+            e.preventDefault();
+            if (activeRef === ref && tip && tip.classList.contains('show')) hideTip(); else showTip(ref);
+        } else if (activeRef) {
+            hideTip();
+        }
+    }, true);
+    window.addEventListener('scroll', hideTip, true);
+    window.addEventListener('resize', hideTip);
+})();
 
 function scrollToNote(el) {
     var anchorId = el.getAttribute('data-anchor') || '';
